@@ -1,0 +1,21 @@
+import { getDb, transaction } from "@/lib/db";
+import { readJson, requireAdmin, respond } from "@/lib/http";
+import { libraryName, ruleInput } from "@/lib/knowledge";
+import { audit, encode, id, now, rows } from "@/lib/store";
+
+export function GET(): Response {
+  return Response.json({ playbookRules: rows("SELECT data FROM playbook_rules ORDER BY rowid") });
+}
+
+export function POST(request: Request): Promise<Response> {
+  return respond(async () => {
+    requireAdmin(request);
+    const input = await readJson(request, ruleInput);
+    return transaction(getDb(), () => {
+      const rule = { ...input, signals: input.signals ?? undefined, id: id(), kbName: libraryName(input.kbId), updatedAt: now() };
+      getDb().prepare("INSERT INTO playbook_rules VALUES (?, ?)").run(rule.id, encode(rule));
+      audit(null, "admin_rule_created", { ruleId: rule.id });
+      return Response.json({ rule }, { status: 201 });
+    });
+  });
+}

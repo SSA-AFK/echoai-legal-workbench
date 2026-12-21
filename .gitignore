@@ -1,0 +1,11 @@
+node_modules/
+.next/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/uploads/
+.env.local
+.env
+tsconfig.tsbuildinfo
+evals/latest-report.json
+evals/latest-report.md
