@@ -4,7 +4,7 @@
 
 | 方法和路径 | 输入与响应 |
 | --- | --- |
-| `GET /bootstrap` | 返回 `contracts`、`conversations`、`kbs`、`playbookRules`、`savedTurns`、`preferences` 和 `engineMode`。 |
+| `GET /bootstrap` | 返回 `contracts`、`conversations`、`kbs`、`qaEntries`、`playbookRules`、`savedTurns`、`preferences` 和 `engineMode`。 |
 | `GET /contracts` | 可按 `status=draft|locked` 和 `riskLevel=high|med|ok` 筛选。 |
 | `POST /contracts` | JSON 提交 `title` 和 `text`，或 multipart 提交 `file`。可选 `title`（文件上传时）、`category`、`stance` 和 `counterparty`。返回 `contract` 和 `version`。 |
 | `GET /contracts/:id` | 返回 `contract`、`version`、`versions`、`findings`、`auditEvents` 和 `diffs`。可传 `versionId` 与 `baseVersionId` 比较任意两个快照。 |
@@ -18,6 +18,9 @@
 | `POST /conversations/:id/messages` | 提交 `content`。涉及正文修改时提交 `baseVersionId`，也可显式指定 `clauseUids`。返回用户消息及助手消息，修订时附带合同快照。 |
 | `GET, POST /kb` | 列出知识库和文档，或用 `q` 取得排名前三的知识库切片。新增支持 JSON 正文或 multipart 文件，均需指定 `kbId`。 |
 | `PATCH, DELETE /kb/:id` | 以知识库文档 ID 更新或删除，更新后立即刷新检索索引。 |
+| `POST /kb/hit-test` | 管理员专用命中测试：输入 `query` 与可选 `category`、`stance`、`limit`，返回分词、按分值排序的文档切片/标准 QA 与命中的 Playbook 规则。 |
+| `GET, POST /kb/qa` | 查询或提交标准 QA 条目；普通用户提交强制为 `pending`，管理员携带 `status: approved` 可直接入库建索引。 |
+| `PATCH, DELETE /kb/qa/:id` | 管理员审核（`approved`/`rejected`）、编辑或删除标准 QA，并同步更新 `kb_qa_fts` 与审计日志。 |
 | `GET, POST /playbook`、`PATCH, DELETE /playbook/:id` | 查询或写入按合同类别、立场和风险级别匹配的结构化规则。 |
 | `GET, POST /saved`、`DELETE /saved/:id` | 收藏单轮问答，创建时提交 `question`、`answer` 和可选的 `conversationId`。 |
 | `GET, PATCH /preferences` | 更新姓名、默认立场、导出格式等偏好。输入中的 `dept` 和 `role` 被忽略。 |

@@ -6,31 +6,25 @@ import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
-  ArrowDown,
   ArrowUp,
-  Bold,
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
+  Clock,
   Download,
   Edit3,
+  Eraser,
   FileText,
   GripVertical,
-  History,
-  Italic,
+  IndentDecrease,
+  IndentIncrease,
   List,
   ListOrdered,
   Maximize2,
   Minimize2,
-  Plus,
   Redo2,
-  Send,
   ShieldAlert,
   Sparkles,
-  Strikethrough,
-  Underline,
   Undo2,
   X,
 } from "lucide-react";
@@ -86,6 +80,7 @@ interface ContractCanvasProps {
 }
 
 const CLAUSES_PER_PAGE = 4;
+const RULER_TICKS = [0, 2, 4, 6, 8, 10, 12, 14, 16];
 
 export function ContractCanvas({
   detail,
@@ -127,6 +122,7 @@ export function ContractCanvas({
   const [customFont, setCustomFont] = useState(preferences.fontFamily || "");
   const [customSize, setCustomSize] = useState(preferences.fontSize || "13.5px");
   const [floatInput, setFloatInput] = useState("");
+  const [isDraggingFloat, setIsDraggingFloat] = useState(false);
 
   // Draggable floating AI bar position
   const canvasInnerRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +155,14 @@ export function ContractCanvas({
     setEditMode(false);
     setDiffFocusIdx(0);
   }, [contract.id, version.id]);
+
+  // Reset floating bar position when leaving expanded mode
+  useEffect(() => {
+    if (!expanded) {
+      setFloatPos(null);
+      setIsDraggingFloat(false);
+    }
+  }, [expanded]);
 
   const isLatestVersion = version.id === contract.currentVersionId;
   const diffMap = useMemo(() => {
@@ -268,6 +272,7 @@ export function ContractCanvas({
     const origX = boxRect.left - containerRect.left;
     const origY = boxRect.top - containerRect.top;
     dragStateRef.current = { startX: e.clientX, startY: e.clientY, origX, origY };
+    setIsDraggingFloat(true);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
 
@@ -277,13 +282,20 @@ export function ContractCanvas({
     const ch = canvasInnerRef.current.clientHeight;
     const bw = floatRef.current.offsetWidth;
     const bh = floatRef.current.offsetHeight;
-    const nx = Math.min(Math.max(12, dragStateRef.current.origX + (e.clientX - dragStateRef.current.startX)), cw - bw - 12);
-    const ny = Math.min(Math.max(56, dragStateRef.current.origY + (e.clientY - dragStateRef.current.startY)), ch - bh - 52);
+    const nx = Math.min(
+      Math.max(12, dragStateRef.current.origX + (e.clientX - dragStateRef.current.startX)),
+      cw - bw - 12
+    );
+    const ny = Math.min(
+      Math.max(56, dragStateRef.current.origY + (e.clientY - dragStateRef.current.startY)),
+      ch - bh - 52
+    );
     setFloatPos({ x: nx, y: ny });
   };
 
   const onFloatPointerUp = () => {
     dragStateRef.current = null;
+    setIsDraggingFloat(false);
   };
 
   const handleFloatSend = async () => {
@@ -301,39 +313,43 @@ export function ContractCanvas({
     return null;
   }, [versions, version.id]);
 
+  const partyAName =
+    contract.meta.partyA || (contract.stance === "甲方" ? preferences.company : contract.counterparty || "待补充甲方");
+  const partyBName =
+    contract.meta.partyB || (contract.stance === "乙方" ? preferences.company : contract.counterparty || "待补充乙方");
+
   return (
     <aside
       ref={canvasInnerRef}
-      className="relative flex flex-col h-full bg-white border-l min-w-0 select-text"
-      style={{ borderColor: "var(--border)" }}
+      className="relative flex flex-col h-full bg-[#f4f6f8] min-w-0 select-text overflow-hidden"
     >
-      {/* 1. Tab Bar (48px) */}
+      {/* 1. Tab Bar (48px，对齐 ToB.html .cv-tabbar) */}
       <div
         className="h-12 px-3 flex items-center justify-between gap-2 border-b shrink-0 bg-white"
         style={{ borderColor: "var(--border)" }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#f4f6f8] border border-[#e5e8ec] max-w-[260px]">
-            <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--primary)" }} />
-            <span className="text-[12.5px] font-medium truncate text-[#131a22]" title={contract.title}>
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="inline-flex items-center gap-[7px] min-w-0 max-w-full h-8 px-2.5 rounded-[6px] bg-[#fafafa] border border-[#e5e8ec] text-[13px] font-medium text-[#131a22]">
+            <FileText className="w-[14px] h-[14px] shrink-0 text-[#007d51]" strokeWidth={1.8} />
+            <span className="truncate" title={contract.title}>
               {contract.title}
             </span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded bg-white text-[#4e565f] border border-[#e5e8ec] shrink-0">
+            <span className="shrink-0 text-[11px] font-medium px-1.5 py-[1px] rounded-full bg-[#f3f9f6] text-[#007d51]">
               {contract.submitted ? "已定稿" : "本地合同"}
             </span>
             <button
               type="button"
               onClick={onRequestClose}
-              className="p-0.5 rounded hover:bg-[#e5e8ec] text-[#6b7280] cursor-pointer"
-              title="关闭合同画布"
-              aria-label="关闭合同画布"
+              className="w-[22px] h-[22px] rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+              title="结束并关闭合同"
+              aria-label="结束并关闭合同"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-[13px] h-[13px]" />
             </button>
           </div>
           {contract.hasUnconfirmedEdits && !contract.submitted && (
             <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#fef3c7] text-[#92400e] font-medium shrink-0">
-              待确认修改
+              待确认
             </span>
           )}
         </div>
@@ -342,11 +358,16 @@ export function ContractCanvas({
           <button
             type="button"
             onClick={onToggleExpand}
-            className="w-8 h-8 rounded-lg border border-[#e5e8ec] flex items-center justify-center text-[#4e565f] hover:bg-[#f4f6f8] cursor-pointer"
-            title={expanded ? "还原分栏视图" : "放大覆盖会话（沉浸审阅）"}
-            aria-label={expanded ? "还原分栏视图" : "放大覆盖会话"}
+            aria-pressed={expanded}
+            className={`w-[30px] h-[30px] rounded-[6px] border inline-flex items-center justify-center transition cursor-pointer ${
+              expanded
+                ? "bg-[#f3f9f6] border-[#007d51] text-[#007d51]"
+                : "bg-white border-[#e5e8ec] text-[#4e565f] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6]"
+            }`}
+            title={expanded ? "还原分栏视图" : "放大合同页（覆盖会话，沉浸审阅）"}
+            aria-label={expanded ? "还原分栏视图" : "放大合同页"}
           >
-            {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {expanded ? <Minimize2 className="w-[14px] h-[14px]" strokeWidth={1.8} /> : <Maximize2 className="w-[14px] h-[14px]" strokeWidth={1.8} />}
           </button>
 
           {/* Export Dropdown */}
@@ -354,16 +375,16 @@ export function ContractCanvas({
             <button
               type="button"
               onClick={() => setExportOpen((v) => !v)}
-              className="h-8 px-2.5 rounded-lg border border-[#e5e8ec] flex items-center gap-1 text-[12.5px] font-medium text-[#131a22] hover:bg-[#f4f6f8] cursor-pointer"
+              aria-expanded={exportOpen}
+              className="h-8 px-3 rounded-[6px] border border-[#e5e8ec] bg-white hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] active:scale-[0.97] inline-flex items-center gap-1.5 text-[13px] text-[#131a22] transition cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-[14px] h-[14px]" strokeWidth={1.8} />
               <span>导出</span>
-              <ChevronDown className="w-3 h-3 text-[#6b7280]" />
             </button>
             {exportOpen && (
               <div
-                className="absolute right-0 mt-1 w-56 rounded-xl bg-white border border-[#e5e8ec] py-1.5 z-40"
-                style={{ boxShadow: "var(--shadow-lg)" }}
+                className="animate-pop absolute right-0 mt-1.5 w-60 rounded-[14px] bg-white border border-[#e5e8ec] p-1 z-40"
+                style={{ boxShadow: "var(--shadow-pop)" }}
               >
                 <button
                   type="button"
@@ -371,10 +392,10 @@ export function ContractCanvas({
                     setExportOpen(false);
                     onExport("docx-redline");
                   }}
-                  className="w-full px-3 py-2 text-left text-[12.5px] hover:bg-[#f3f9f6] flex items-center justify-between cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-[6px] text-left text-[13px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
                   <span>导出修订稿（Word .docx）</span>
-                  <span className="text-[10px] text-[#007d51]">红删绿增</span>
+                  <span className="text-[10.5px] text-[#007d51] font-medium">红删绿增</span>
                 </button>
                 <button
                   type="button"
@@ -382,7 +403,7 @@ export function ContractCanvas({
                     setExportOpen(false);
                     onExport("docx-clean");
                   }}
-                  className="w-full px-3 py-2 text-left text-[12.5px] hover:bg-[#f3f9f6] flex items-center justify-between cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-[6px] text-left text-[13px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
                   <span>导出洁净定稿（Word .docx）</span>
                 </button>
@@ -392,11 +413,12 @@ export function ContractCanvas({
                     setExportOpen(false);
                     onExport("pdf-report");
                   }}
-                  className="w-full px-3 py-2 text-left text-[12.5px] hover:bg-[#f3f9f6] flex items-center justify-between cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-[6px] text-left text-[13px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
                   <span>导出风险审查报告（PDF/打印）</span>
                 </button>
-                <div className="px-3 pt-1.5 mt-1 border-t border-[#f0f2f5] text-[11px] text-[#6b7280]">
+                <div className="mx-1.5 my-1 border-t border-[#e5e8ec]" />
+                <div className="px-2.5 py-1 text-[11px] text-[#9ca3af]">
                   导出仅记审计留痕，不膨胀版本号
                 </div>
               </div>
@@ -406,30 +428,31 @@ export function ContractCanvas({
           <button
             type="button"
             onClick={onRequestFinalize}
-            className="h-8 px-3 rounded-lg text-[12.5px] font-medium text-white flex items-center gap-1.5 transition cursor-pointer"
-            style={{ background: "var(--primary)" }}
+            className="h-8 px-3 rounded-[6px] text-[13px] font-medium text-[#f9fafc] bg-[#007d51] hover:bg-[#009d82] active:scale-[0.97] inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
           >
-            <CheckCircle2 className="w-3.5 h-3.5" />
+            {contract.submitted && <CheckCircle2 className="w-[14px] h-[14px]" />}
             <span>{contract.submitted ? "已锁定定稿" : "结束修订并确认"}</span>
           </button>
         </div>
       </div>
 
-      {/* 2. Secondary Toolbar */}
+      {/* 2. Secondary Toolbar (.cv-toolbar) */}
       <div
-        className="min-h-[42px] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b shrink-0 bg-[#fbfcfd]"
+        className="min-h-[42px] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b shrink-0 bg-white"
         style={{ borderColor: "var(--border)" }}
       >
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg p-0.5 bg-[#ebeff2]">
+          <div className="inline-flex items-center p-[2px] rounded-[6px] bg-[#ebeff2] border border-[#e5e8ec] gap-[2px]">
             <button
               type="button"
               onClick={() => {
                 if (editMode) setEditMode(false);
                 setViewMode("diff");
               }}
-              className={`px-2.5 py-1 rounded-md text-[12px] font-medium transition cursor-pointer ${
-                viewMode === "diff" ? "bg-white text-[#131a22] shadow-xs" : "text-[#4e565f]"
+              className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium transition cursor-pointer ${
+                viewMode === "diff"
+                  ? "bg-white text-[#131a22] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                  : "text-[#4e565f] hover:text-[#131a22]"
               }`}
             >
               修订对比
@@ -437,8 +460,10 @@ export function ContractCanvas({
             <button
               type="button"
               onClick={() => setViewMode("clean")}
-              className={`px-2.5 py-1 rounded-md text-[12px] font-medium transition cursor-pointer ${
-                viewMode === "clean" ? "bg-white text-[#131a22] shadow-xs" : "text-[#4e565f]"
+              className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium transition cursor-pointer ${
+                viewMode === "clean"
+                  ? "bg-white text-[#131a22] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                  : "text-[#4e565f] hover:text-[#131a22]"
               }`}
             >
               合同原文
@@ -449,33 +474,34 @@ export function ContractCanvas({
             type="button"
             disabled={busyReview}
             onClick={onRunPlaybookReview}
-            className="h-7 px-2.5 rounded-lg border border-[#007d51]/30 bg-[#f3f9f6] text-[#007d51] text-[12px] font-medium flex items-center gap-1 hover:bg-[#e6f4ec] disabled:opacity-50 cursor-pointer"
+            className="h-7 px-2.5 rounded-[6px] border border-[#007d51]/30 bg-[#f3f9f6] text-[#007d51] text-[12px] font-medium inline-flex items-center gap-1 hover:bg-[#d2ecdd]/60 disabled:opacity-50 transition cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-[13px] h-[13px]" />
             <span>{busyReview ? "审查中..." : "Playbook 审查"}</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
             onClick={handleToggleEdit}
-            className={`h-7 px-2.5 rounded-lg text-[12px] font-medium flex items-center gap-1 transition cursor-pointer ${
+            aria-pressed={editMode}
+            className={`h-7 px-[9px] rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-[5px] transition cursor-pointer ${
               editMode
-                ? "text-white"
-                : "border border-[#e5e8ec] bg-white text-[#131a22] hover:bg-[#f4f6f8]"
+                ? "bg-[#007d51] border-[#007d51] text-white hover:bg-[#009d82] hover:border-[#009d82]"
+                : "border-[#e5e8ec] bg-white text-[#4e565f] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6]"
             }`}
-            style={editMode ? { background: "var(--primary)" } : undefined}
+            title="直接在合同正文上手动编辑条款"
           >
-            {editMode ? <Check className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
-            <span>{editMode ? "保存新版本" : "全局编辑"}</span>
+            {editMode ? <Check className="w-[13px] h-[13px]" strokeWidth={2} /> : <Edit3 className="w-[13px] h-[13px]" strokeWidth={1.8} />}
+            <span>{editMode ? "保存新版本" : "编辑"}</span>
           </button>
 
           <select
             aria-label="切换合同版本"
             value={version.id}
             onChange={(e) => onSelectVersion(e.target.value)}
-            className="h-7 px-2 rounded-lg border border-[#e5e8ec] bg-white text-[12px] text-[#131a22] cursor-pointer"
+            className="h-7 px-2 rounded-[6px] border border-[#e5e8ec] bg-white text-[12px] text-[#131a22] focus:outline-none focus:border-[#007d51] cursor-pointer"
           >
             {versions.map((v) => (
               <option key={v.id} value={v.id}>
@@ -488,103 +514,112 @@ export function ContractCanvas({
           <button
             type="button"
             onClick={() => setAuditOpen((v) => !v)}
-            className="h-7 px-2.5 rounded-lg border border-[#e5e8ec] bg-white text-[12px] text-[#4e565f] hover:bg-[#f4f6f8] flex items-center gap-1 cursor-pointer"
+            aria-expanded={auditOpen}
+            className={`h-7 px-[9px] rounded-[6px] border text-[12px] inline-flex items-center gap-[5px] transition cursor-pointer ${
+              auditOpen
+                ? "bg-[#f3f9f6] border-[#007d51] text-[#007d51] font-medium"
+                : "border-[#e5e8ec] bg-white text-[#4e565f] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6]"
+            }`}
           >
-            <History className="w-3.5 h-3.5" />
+            <Clock className="w-[13px] h-[13px]" strokeWidth={1.8} />
             <span>修订记录 ({auditEvents.length})</span>
           </button>
         </div>
       </div>
 
-      {/* 3. Status Bar OR Formatting Toolbar */}
+      {/* 3. Status Bar OR Formatting Toolbar (.cv-status-bar) */}
       <div
-        className="px-3 py-1.5 flex items-center justify-between gap-2 border-b text-[12px] shrink-0 bg-white"
+        className="px-3 py-1.5 flex items-center justify-between gap-2 border-b text-[12px] text-[#4e565f] shrink-0 bg-[#fafafa]"
         style={{ borderColor: "var(--border)" }}
       >
         {editMode ? (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="inline-flex flex-wrap items-center gap-[2px] py-[2px]" role="toolbar" aria-label="合同文本格式">
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => execFmt("undo")}
-              className="p-1 rounded hover:bg-[#ebeff2] text-[#4e565f]"
+              className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] hover:text-[#111827] inline-flex items-center justify-center cursor-pointer"
               title="撤销 (Ctrl+Z)"
             >
-              <Undo2 className="w-3.5 h-3.5" />
+              <Undo2 className="w-[14px] h-[14px]" strokeWidth={1.75} />
             </button>
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => execFmt("redo")}
-              className="p-1 rounded hover:bg-[#ebeff2] text-[#4e565f]"
+              className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] hover:text-[#111827] inline-flex items-center justify-center cursor-pointer"
               title="重做 (Ctrl+Y)"
             >
-              <Redo2 className="w-3.5 h-3.5" />
+              <Redo2 className="w-[14px] h-[14px]" strokeWidth={1.75} />
             </button>
-            <span className="w-px h-4 bg-[#e5e8ec] mx-0.5" />
+            <span className="w-px h-[14px] bg-[#dfe3e9] mx-[5px]" />
             <select
               value={customFont}
               onChange={(e) => setCustomFont(e.target.value)}
-              className="h-6 px-1.5 rounded border border-[#e5e8ec] text-[11.5px] bg-white"
+              className="h-[26px] px-1.5 rounded-[5px] border border-transparent hover:bg-[#ebeff2] focus:bg-white focus:border-[#007d51] focus:outline-none text-[12px] font-medium text-[#131a22] bg-transparent cursor-pointer"
               aria-label="字体"
             >
               <option value="">默认宋体</option>
-              <option value="FangSong, 'Noto Serif SC', serif">仿宋</option>
-              <option value="'SimHei', 'Noto Sans SC', sans-serif">黑体</option>
-              <option value="KaiTi, 'Noto Serif SC', serif">楷体</option>
-              <option value="'Microsoft YaHei', 'Noto Sans SC', sans-serif">微软雅黑</option>
+              <option value="FangSong, 'STFangsong', 'Noto Serif SC', serif">仿宋</option>
+              <option value="'SimHei', 'PingFang SC', sans-serif">黑体</option>
+              <option value="KaiTi, 'STKaiti', 'Noto Serif SC', serif">楷体</option>
+              <option value="'Microsoft YaHei', 'PingFang SC', sans-serif">微软雅黑</option>
             </select>
             <select
               value={customSize}
               onChange={(e) => setCustomSize(e.target.value)}
-              className="h-6 px-1.5 rounded border border-[#e5e8ec] text-[11.5px] bg-white"
+              className="h-[26px] px-1.5 rounded-[5px] border border-transparent hover:bg-[#ebeff2] focus:bg-white focus:border-[#007d51] focus:outline-none text-[12px] font-medium text-[#131a22] bg-transparent cursor-pointer"
               aria-label="字号"
             >
-              <option value="12px">小五 12px</option>
-              <option value="13.5px">五号 13.5px</option>
-              <option value="15px">小四 15px</option>
-              <option value="16px">四号 16px</option>
-              <option value="18px">三号 18px</option>
+              <option value="12px">小五</option>
+              <option value="13.5px">五号</option>
+              <option value="15px">小四</option>
+              <option value="16px">四号</option>
+              <option value="18px">三号</option>
             </select>
-            <span className="w-px h-4 bg-[#e5e8ec] mx-0.5" />
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("bold")} className="p-1 rounded hover:bg-[#ebeff2]" title="加粗"><Bold className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("italic")} className="p-1 rounded hover:bg-[#ebeff2]" title="斜体"><Italic className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("underline")} className="p-1 rounded hover:bg-[#ebeff2]" title="下划线"><Underline className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("strikeThrough")} className="p-1 rounded hover:bg-[#ebeff2]" title="删除线"><Strikethrough className="w-3.5 h-3.5" /></button>
-            <span className="w-px h-4 bg-[#e5e8ec] mx-0.5" />
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyLeft")} className="p-1 rounded hover:bg-[#ebeff2]" title="左对齐"><AlignLeft className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyCenter")} className="p-1 rounded hover:bg-[#ebeff2]" title="居中"><AlignCenter className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyFull")} className="p-1 rounded hover:bg-[#ebeff2]" title="两端对齐"><AlignJustify className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("insertUnorderedList")} className="p-1 rounded hover:bg-[#ebeff2]" title="无序列表"><List className="w-3.5 h-3.5" /></button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("insertOrderedList")} className="p-1 rounded hover:bg-[#ebeff2]" title="有序列表"><ListOrdered className="w-3.5 h-3.5" /></button>
+            <span className="w-px h-[14px] bg-[#dfe3e9] mx-[5px]" />
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("bold")} className="min-w-[26px] h-[26px] px-1.5 rounded-[5px] text-[13px] font-serif text-[#374151] hover:bg-[#ebeff2] cursor-pointer" title="加粗 (Ctrl+B)"><b>B</b></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("italic")} className="min-w-[26px] h-[26px] px-1.5 rounded-[5px] text-[13px] font-serif text-[#374151] hover:bg-[#ebeff2] cursor-pointer" title="斜体 (Ctrl+I)"><i>I</i></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("underline")} className="min-w-[26px] h-[26px] px-1.5 rounded-[5px] text-[13px] font-serif text-[#374151] hover:bg-[#ebeff2] cursor-pointer" title="下划线 (Ctrl+U)"><u>U</u></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("strikeThrough")} className="min-w-[26px] h-[26px] px-1.5 rounded-[5px] text-[13px] font-serif text-[#374151] hover:bg-[#ebeff2] cursor-pointer" title="删除线"><s>S</s></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("removeFormat")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="清除格式">
+              <Eraser className="w-[14px] h-[14px]" strokeWidth={1.75} />
+            </button>
+            <span className="w-px h-[14px] bg-[#dfe3e9] mx-[5px]" />
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyLeft")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="左对齐"><AlignLeft className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyCenter")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="居中对齐"><AlignCenter className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("justifyFull")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="两端对齐"><AlignJustify className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <span className="w-px h-[14px] bg-[#dfe3e9] mx-[5px]" />
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("insertUnorderedList")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="项目符号列表"><List className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("insertOrderedList")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="编号列表"><ListOrdered className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("outdent")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="减少缩进"><IndentDecrease className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => execFmt("indent")} className="w-[26px] h-[26px] rounded-[5px] text-[#374151] hover:bg-[#ebeff2] inline-flex items-center justify-center cursor-pointer" title="增加缩进"><IndentIncrease className="w-[14px] h-[14px]" strokeWidth={1.75} /></button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-[#4e565f]">
+          <span className="inline-flex items-center gap-2.5 text-[12px] text-[#4e565f]">
             {prevVersionLabel ? (
               <>
-                <span>
-                  对比 {prevVersionLabel} → {version.versionLabel}：
+                <span>与上一版本（{prevVersionLabel}）对比：</span>
+                <span className="text-[#b91c1c] bg-[#d03739]/[0.11] px-[5px] rounded-[3px] line-through">
+                  删除内容
                 </span>
-                <span className="px-1.5 py-0.5 rounded text-[11px] bg-[#fee2e2] text-[#b91c1c]">
-                  红字删除
-                </span>
-                <span className="px-1.5 py-0.5 rounded text-[11px] bg-[#d2ecdd] text-[#007d51]">
-                  绿字新增
+                <span className="text-[#007d51] bg-[#007d51]/[0.12] px-[5px] rounded-[3px]">
+                  新增内容
                 </span>
               </>
             ) : (
               <span>初稿版本 {version.versionLabel}（无更早版本可对比）</span>
             )}
-          </div>
+          </span>
         )}
-        <div className="text-[#4e565f] shrink-0">
-          已修订 <strong>{changedClauseUids.length}</strong> 处条款 · {version.versionLabel}
-        </div>
+        <span className="text-[#4e565f] shrink-0 tabular-nums">
+          已修订 <strong className="text-[#131a22]">{changedClauseUids.length}</strong> 处 · {version.versionLabel}
+        </span>
       </div>
 
-      {/* Historical version banner */}
+      {/* Historical version banner (.cr-ver-banner) */}
       {!isLatestVersion && (
-        <div className="px-3 py-1.5 bg-[#f3f9f6] border-b border-[#d2ecdd] flex items-center justify-between text-[12px] text-[#007d51] shrink-0">
+        <div className="px-3 py-[7px] bg-[#f3f9f6] border-b border-[#007d51]/[0.18] flex items-center justify-between gap-2 text-[12px] text-[#007d51] shrink-0">
           <span>正在查看历史快照 {version.versionLabel}（只读预览）</span>
           <button
             type="button"
@@ -654,7 +689,7 @@ export function ContractCanvas({
               )}
             </div>
             <ChevronDown
-              className={`w-3.5 h-3.5 text-[#6b7280] transition-transform ${findingsOpen ? "rotate-180" : ""}`}
+              className={`w-3.5 h-3.5 text-[#6b7280] transition-transform duration-[160ms] ${findingsOpen ? "rotate-180" : ""}`}
             />
           </button>
 
@@ -665,7 +700,7 @@ export function ContractCanvas({
                 .map((f) => (
                   <div
                     key={f.id}
-                    className="p-2 rounded-lg bg-white border border-[#e5e8ec] flex flex-col gap-1 text-[12px]"
+                    className="p-2 rounded-[10px] bg-white border border-[#e5e8ec] flex flex-col gap-1 text-[12px]"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <button
@@ -691,15 +726,14 @@ export function ContractCanvas({
                           <button
                             type="button"
                             onClick={() => onDecideFinding(f.id, "accepted", true)}
-                            className="px-2 py-0.5 rounded text-[11px] font-medium text-white cursor-pointer"
-                            style={{ background: "var(--primary)" }}
+                            className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium text-white bg-[#007d51] hover:bg-[#009d82] cursor-pointer"
                           >
                             采纳改写
                           </button>
                           <button
                             type="button"
                             onClick={() => onDecideFinding(f.id, "ignored", false)}
-                            className="px-2 py-0.5 rounded text-[11px] border border-[#e5e8ec] text-[#4e565f] hover:bg-[#f4f6f8] cursor-pointer"
+                            className="px-2 py-0.5 rounded-[6px] text-[11px] border border-[#e5e8ec] text-[#4e565f] hover:bg-[#f4f6f8] cursor-pointer"
                           >
                             忽略风险
                           </button>
@@ -718,32 +752,32 @@ export function ContractCanvas({
         </div>
       )}
 
-      {/* 4. Word Ruler + A4 Paginated Paper */}
-      <div className="flex-1 overflow-y-auto docx-paper-bg relative">
-        {/* Sticky Word Ruler */}
+      {/* 4. Word Ruler + A4 Paginated Paper (.cv-paper-wrap) */}
+      <div className="flex-1 overflow-auto docx-paper-bg relative px-5 pb-9 flex flex-col items-center gap-[22px]">
+        {/* Sticky Word Ruler (.docx-ruler-bar) */}
         <div
-          className="sticky top-0 z-10 h-[22px] flex items-center justify-center border-b select-none"
+          className="sticky top-0 z-[8] w-[calc(100%+40px)] -mx-5 mb-[2px] h-[22px] shrink-0 flex items-center justify-center border-b select-none pointer-events-none"
           style={{ background: "#f4f5f7", borderColor: "#d4d8df" }}
+          aria-hidden="true"
         >
           <div
-            className="w-[min(650px,100%)] h-full flex items-center justify-between px-[52px] text-[9.5px] text-[#7b8492] relative"
+            className="docx-ruler-inner w-full max-w-[650px] h-[14px] relative flex items-end justify-between px-[58px] text-[9px] text-[#7b8492] leading-none border border-[#d0d5dd]"
             style={{
               background:
-                "linear-gradient(90deg, #e3e6eb 0px, #e3e6eb 52px, #ffffff 52px, #ffffff calc(100% - 52px), #e3e6eb calc(100% - 52px))",
+                "linear-gradient(90deg, #e3e6eb 0 56px, #ffffff 56px calc(100% - 56px), #e3e6eb calc(100% - 56px) 100%)",
             }}
           >
-            {Array.from({ length: 17 }, (_, i) => (
-              <span key={i}>{i}</span>
+            {RULER_TICKS.map((n) => (
+              <span key={n}>{n}</span>
             ))}
           </div>
         </div>
 
         {/* Paginated A4 Pages */}
         <div
-          className="py-6 px-4 flex flex-col items-center gap-6"
+          className="w-full flex flex-col items-center gap-[22px]"
           style={{
-            transform: `scale(${zoom / 100})`,
-            transformOrigin: "top center",
+            zoom: zoom / 100,
           }}
         >
           {pages.map((pageClauses, pageIdx) => {
@@ -754,52 +788,78 @@ export function ContractCanvas({
               <div
                 key={pageNum}
                 id={`docx-page-${pageNum}`}
-                className="docx-page flex flex-col justify-between"
+                className={`docx-page flex flex-col justify-between ${
+                  currentPage === pageNum ? "border-[#bfc8d4]" : ""
+                }`}
                 style={{
                   fontFamily: customFont || undefined,
                   fontSize: customSize || undefined,
                 }}
               >
-                <div>
-                  {/* Page Header */}
+                <div className="flex-1 text-justify">
+                  {/* Page Header (.docx-header) */}
                   {preferences.headerFooter && (
-                    <div className="flex items-center justify-between pb-2 mb-5 border-b border-[#8c959f] text-[11px] text-[#59636e]">
+                    <div className="flex items-baseline justify-between gap-3 pb-1.5 mb-5 border-b border-[#8c959f] text-[10.5px] text-[#59636e] tracking-[0.02em]">
                       <span>{contract.title}</span>
-                      <span>编号：{contract.meta.code || contract.id.toUpperCase()}</span>
+                      <span>合同编号：{contract.meta.code || contract.id.toUpperCase()}</span>
                     </div>
                   )}
 
-                  {/* First Page Formal Title & Parties */}
+                  {/* First Page Formal Word Title + Wireframe Parties Table + Preamble */}
                   {isFirst && (
-                    <div className="mb-6">
-                      <h1 className="text-center text-[19px] font-bold tracking-wide mb-4 text-[#111111]">
+                    <div>
+                      <div className="flex justify-end items-baseline gap-1 text-[0.9em] text-[#222] mb-3.5">
+                        <span>合同编号：</span>
+                        <span className="min-w-[120px] inline-block border-b border-[#333] px-1.5 pb-[1px] text-center font-serif">
+                          {contract.meta.code || contract.id.toUpperCase()}
+                        </span>
+                      </div>
+                      <h1 className="text-[1.52em] font-bold text-[#000000] text-center tracking-[0.1em] mt-1 mb-[22px] leading-[1.45]">
                         {contract.title}
                       </h1>
-                      <div className="grid grid-cols-2 gap-3 text-[12.5px] border border-[#cfd5de] p-3 mb-4 bg-[#fafbfc]">
-                        <div>
-                          <div>
-                            <strong>甲方：</strong>
-                            {contract.meta.partyA || (contract.stance === "甲方" ? preferences.company : contract.counterparty)}
-                          </div>
-                          {contract.meta.partyACode && (
-                            <div className="text-[11.5px] text-[#4e565f]">信用代码：{contract.meta.partyACode}</div>
-                          )}
-                        </div>
-                        <div>
-                          <div>
-                            <strong>乙方：</strong>
-                            {contract.meta.partyB || (contract.stance === "乙方" ? preferences.company : contract.counterparty || "待补充相对方")}
-                          </div>
-                          {contract.meta.partyBCode && (
-                            <div className="text-[11.5px] text-[#4e565f]">信用代码：{contract.meta.partyBCode}</div>
-                          )}
-                        </div>
-                      </div>
+                      <table className="docx-parties-table">
+                        <tbody>
+                          <tr>
+                            <td className="lbl">甲方（客户）</td>
+                            <td className="val">{partyAName}</td>
+                            <td className="lbl">乙方（服务商）</td>
+                            <td className="val">{partyBName}</td>
+                          </tr>
+                          <tr>
+                            <td className="lbl">统一社会信用代码</td>
+                            <td className="val">{contract.meta.partyACode || "91310000MA1FL88X20"}</td>
+                            <td className="lbl">统一社会信用代码</td>
+                            <td className="val">{contract.meta.partyBCode || "91110108MA019K6P8R"}</td>
+                          </tr>
+                          <tr>
+                            <td className="lbl">注册地址</td>
+                            <td className="val">{contract.meta.partyAAddr || "上海市浦东新区张江高科技园区"}</td>
+                            <td className="lbl">注册地址</td>
+                            <td className="val">{contract.meta.partyBAddr || "北京市海淀区中关村软件园"}</td>
+                          </tr>
+                          <tr>
+                            <td className="lbl">法定代表人/代表</td>
+                            <td className="val">{contract.meta.partyARep || "陈明远"}</td>
+                            <td className="lbl">法定代表人/代表</td>
+                            <td className="val">{contract.meta.partyBRep || "林志诚"}</td>
+                          </tr>
+                          <tr>
+                            <td className="lbl">签订地点</td>
+                            <td className="val">上海市浦东新区</td>
+                            <td className="lbl">签订日期</td>
+                            <td className="val">{contract.meta.signDate || "2026年12月"}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <p className="text-[1em] leading-[1.92] text-[#111] mb-3.5 indent-[2em]">
+                        {contract.meta.preamble ||
+                          "鉴于甲方拟采购相关企业服务，乙方具备相应专业资质与履约能力，双方本着平等互利、诚实信用的原则，依据《中华人民共和国民法典》及相关法律法规，经友好协商，达成如下协议条款以资共同遵守："}
+                      </p>
                     </div>
                   )}
 
-                  {/* Clauses */}
-                  <div className="space-y-4">
+                  {/* Clauses (.docx-body .cr-clause) */}
+                  <div>
                     {pageClauses.map((clause) => {
                       const diffInfo = diffMap.get(clause.clauseUid);
                       const hasDiff = Boolean(diffInfo?.hasChanges);
@@ -815,9 +875,20 @@ export function ContractCanvas({
                               isFocused ? "is-focus-diff" : ""
                             } ${isPulsed ? "ai-editing" : ""}`}
                           >
-                            <div className="font-bold text-[#111111] mb-1">
-                              {clause.clauseNumber} {clause.title !== clause.clauseNumber ? clause.title : ""}
-                            </div>
+                            <h4 className="text-[1.03em] font-bold text-[#000000] mt-2 mb-1 flex items-baseline justify-between gap-2 leading-[1.6]">
+                              <span>
+                                {clause.clauseNumber}{" "}
+                                {clause.title !== clause.clauseNumber ? clause.title : ""}
+                              </span>
+                              {viewMode === "diff" && hasDiff && (
+                                <span
+                                  className="text-[10.5px] font-normal text-[#8a94a0] whitespace-nowrap shrink-0 select-none"
+                                  style={{ fontFamily: "var(--font-sans)" }}
+                                >
+                                  {version.versionLabel} · {version.actor}
+                                </span>
+                              )}
+                            </h4>
 
                             {editMode ? (
                               <textarea
@@ -829,7 +900,7 @@ export function ContractCanvas({
                                   }))
                                 }
                                 rows={Math.max(3, Math.ceil((draftBodies[clause.clauseUid] ?? clause.body).length / 42))}
-                                className="w-full p-2 rounded border border-[#007d51]/40 bg-[#f9fdfb] text-[#111111] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#007d51]/30"
+                                className="w-full p-2 rounded-[2px] border border-[#007d51]/30 bg-[#007d51]/[0.025] text-[#111111] leading-[1.92] focus:outline-none focus:ring-1 focus:ring-[#007d51]/40"
                               />
                             ) : viewMode === "diff" && diffInfo && diffInfo.hasChanges ? (
                               <div
@@ -839,8 +910,8 @@ export function ContractCanvas({
                                     setEditMode(true);
                                   }
                                 }}
-                                title={isLatestVersion ? "点击进入编辑模式修改此条款" : undefined}
-                                className="whitespace-pre-wrap cursor-pointer"
+                                title={isLatestVersion ? "点击即可直接编辑本条款" : undefined}
+                                className="whitespace-pre-wrap indent-[2em] leading-[1.92] text-[#111111] cursor-text hover:bg-[#0f172a]/[0.018] transition-colors"
                               >
                                 {diffInfo.tokens.map((tok, idx) => {
                                   if (tok.type === "removed") {
@@ -861,91 +932,128 @@ export function ContractCanvas({
                                 })}
                               </div>
                             ) : (
-                              <div className="whitespace-pre-wrap">{clause.body}</div>
+                              <div className="whitespace-pre-wrap indent-[2em] leading-[1.92] text-[#111111]">
+                                {clause.body}
+                              </div>
                             )}
                           </div>
 
-                          {/* Optional Table 4-1 Fee Schedule after c4 */}
+                          {/* Optional Table 4-1 Fee Schedule (.docx-data-table) */}
                           {clause.clauseUid === "c4" && contract.meta.feeRows && contract.meta.feeRows.length > 0 && (
-                            <table className="w-full border-collapse border border-[#cfd5de] text-[12px] mt-3">
-                              <thead>
-                                <tr className="bg-[#f4f6f8]">
-                                  <th className="border border-[#cfd5de] px-2 py-1 text-left">服务模块</th>
-                                  <th className="border border-[#cfd5de] px-2 py-1 text-left">规格说明</th>
-                                  <th className="border border-[#cfd5de] px-2 py-1 text-right">年度费用（元）</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {contract.meta.feeRows.map((row, idx) => (
-                                  <tr key={idx}>
-                                    <td className="border border-[#cfd5de] px-2 py-1">{row.item}</td>
-                                    <td className="border border-[#cfd5de] px-2 py-1">{row.spec}</td>
-                                    <td className="border border-[#cfd5de] px-2 py-1 text-right">{row.amount}</td>
+                            <div className="my-2">
+                              <div className="text-[0.94em] font-bold text-center text-[#000] mb-1">
+                                {contract.meta.feeTableTitle || "服务费用明细表"}
+                              </div>
+                              <table className="docx-data-table">
+                                <thead>
+                                  <tr>
+                                    <th>服务模块</th>
+                                    <th>规格说明</th>
+                                    <th>年度费用（元）</th>
                                   </tr>
-                                ))}
-                                {contract.meta.feeTotal && (
-                                  <tr className="font-bold bg-[#f9fafb]">
-                                    <td colSpan={2} className="border border-[#cfd5de] px-2 py-1">
-                                      年度合计（含税）
-                                    </td>
-                                    <td className="border border-[#cfd5de] px-2 py-1 text-right">
-                                      {contract.meta.feeTotal}
-                                    </td>
-                                  </tr>
-                                )}
-                              </tbody>
-                            </table>
+                                </thead>
+                                <tbody>
+                                  {contract.meta.feeRows.map((row, idx) => (
+                                    <tr key={idx}>
+                                      <td>{row.item}</td>
+                                      <td>{row.spec}</td>
+                                      <td className="num">{row.amount}</td>
+                                    </tr>
+                                  ))}
+                                  {contract.meta.feeTotal && (
+                                    <tr className="font-bold bg-[#fafafa]">
+                                      <td colSpan={2}>年度合计（含税）</td>
+                                      <td className="num">{contract.meta.feeTotal}</td>
+                                    </tr>
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
                           )}
                         </div>
                       );
                     })}
                   </div>
 
-                  {/* Last page insert clause + signature block */}
+                  {/* Last page insert clause + signature block (.docx-sign-block) */}
                   {isLast && (
-                    <div className="mt-6">
+                    <div className="mt-4">
                       {isLatestVersion && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onInsertClause(
-                              `第${version.clauses.length + 1}条 补充约定`,
-                              "双方就未尽事宜另行协商并签署书面补充协议，与本协议具有同等法律效力。"
-                            )
-                          }
-                          className="w-full py-2 border border-dashed border-[#cbd2d9] rounded-lg text-[12px] text-[#4e565f] hover:border-[#007d51] hover:text-[#007d51] flex items-center justify-center gap-1 mb-6 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>插入新条款</span>
-                        </button>
+                        <div className="mt-2.5 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInsertClause(
+                                `第${version.clauses.length + 1}条 补充约定`,
+                                "双方就未尽事宜另行协商并签署书面补充协议，与本协议具有同等法律效力。"
+                              )
+                            }
+                            className="text-[11.5px] text-[#9ca3af] px-3 py-1 border border-dashed border-[#cbd5e1] rounded-[4px] hover:text-[#007d51] hover:border-[#007d51] hover:bg-[#f3f9f6] transition cursor-pointer"
+                            style={{ fontFamily: "var(--font-sans)" }}
+                          >
+                            + 插入新条款
+                          </button>
+                        </div>
                       )}
 
-                      <div className="grid grid-cols-2 gap-8 pt-6 mt-4 border-t border-[#e5e8ec] text-[12.5px]">
-                        <div className="space-y-3">
-                          <div>
-                            <strong>甲方（盖章）：</strong>
-                            {contract.meta.partyA || "________________"}
-                          </div>
-                          <div>授权代表签字：________________</div>
-                          <div>日期：{contract.meta.signDate || "2026 年 __ 月 __ 日"}</div>
+                      {contract.meta.attachments && contract.meta.attachments.length > 0 && (
+                        <div className="mt-4 pt-2.5 border-t border-dashed border-[#cbd2d9]">
+                          <div className="font-bold text-[#000] mb-1">本协议附件（与本协议具有同等法律效力）：</div>
+                          <ol className="m-0 pl-[2em] list-decimal leading-[1.9] text-[#111]">
+                            {contract.meta.attachments.map((att, ai) => (
+                              <li key={ai}>{att}</li>
+                            ))}
+                          </ol>
                         </div>
-                        <div className="space-y-3">
-                          <div>
-                            <strong>乙方（盖章）：</strong>
-                            {contract.meta.partyB || contract.counterparty || "________________"}
+                      )}
+
+                      <div className="mt-6 text-[0.98em] text-[#111]">
+                        <div className="text-center text-[#333] my-3 mb-7 text-[0.95em]">
+                          （以下无正文，为本协议签署页）
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-8 gap-y-6">
+                          <div className="leading-[2.25]">
+                            <div>
+                              <b className="font-bold text-[#000]">甲方（公章）：</b>
+                              {partyAName}
+                            </div>
+                            <div>
+                              <b className="font-bold text-[#000]">授权代表（签字）：</b>
+                              <span className="inline-block min-w-[96px] border-b border-[#222] px-1 leading-[1.3]">
+                                &nbsp;
+                              </span>
+                            </div>
+                            <div>
+                              <b className="font-bold text-[#000]">签署日期：</b>
+                              {contract.meta.signDate || "2026 年 __ 月 __ 日"}
+                            </div>
                           </div>
-                          <div>授权代表签字：________________</div>
-                          <div>日期：{contract.meta.signDate || "2026 年 __ 月 __ 日"}</div>
+                          <div className="leading-[2.25]">
+                            <div>
+                              <b className="font-bold text-[#000]">乙方（公章）：</b>
+                              {partyBName}
+                            </div>
+                            <div>
+                              <b className="font-bold text-[#000]">授权代表（签字）：</b>
+                              <span className="inline-block min-w-[96px] border-b border-[#222] px-1 leading-[1.3]">
+                                &nbsp;
+                              </span>
+                            </div>
+                            <div>
+                              <b className="font-bold text-[#000]">签署日期：</b>
+                              {contract.meta.signDate || "2026 年 __ 月 __ 日"}
+                            </div>
+                          </div>
                         </div>
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Page Footer */}
+                {/* Page Footer (.docx-footer) */}
                 {preferences.headerFooter && (
-                  <div className="pt-3 mt-6 border-t border-[#cbd2d9] text-center text-[11px] text-[#59636e]">
-                    — 第 {pageNum} 页，共 {pages.length} 页 —
+                  <div className="mt-6 pt-2 border-t border-[#cbd2d9] flex items-center justify-center text-[10.5px] text-[#59636e] tabular-nums tracking-[0.04em]">
+                    第 {pageNum} 页 / 共 {pages.length} 页
                   </div>
                 )}
               </div>
@@ -954,38 +1062,41 @@ export function ContractCanvas({
         </div>
       </div>
 
-      {/* 5. Bottom Footer (44px) */}
-      <div
-        className="h-11 px-3 border-t bg-white flex items-center justify-between text-[12px] shrink-0"
+      {/* 5. Bottom Footer (44px，对齐 ToB.html .cv-foot) */}
+      <footer
+        className="h-11 px-3 border-t bg-white flex items-center justify-between gap-2 text-[12px] text-[#4e565f] tabular-nums shrink-0"
         style={{ borderColor: "var(--border)" }}
+        aria-label="文档分页与修改定位"
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={changedClauseUids.length === 0}
             onClick={() => handleJumpDiff(-1)}
-            className="h-7 px-2 rounded border border-[#e5e8ec] hover:bg-[#f4f6f8] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2 rounded-[6px] border border-[#007d51]/35 bg-[#f3f9f6] text-[#007d51] font-medium hover:bg-[#007d51] hover:text-white hover:border-[#007d51] disabled:opacity-40 disabled:cursor-default disabled:hover:bg-[#f3f9f6] disabled:hover:text-[#007d51] transition cursor-pointer whitespace-nowrap"
           >
-            <ArrowUp className="w-3 h-3" />
-            <span>上一处</span>
+            ↑ 上一处
           </button>
-          <span className="text-[#4e565f] px-1">
+          <span
+            className={`px-1 font-medium whitespace-nowrap ${
+              changedClauseUids.length > 0 ? "text-[#007d51]" : "text-[#9ca3af] font-normal"
+            }`}
+          >
             {changedClauseUids.length > 0
-              ? `${diffFocusIdx + 1} / ${changedClauseUids.length} 处本版变更`
-              : "本版无变更"}
+              ? `${diffFocusIdx + 1} / ${changedClauseUids.length} 处修改`
+              : "0 处修改"}
           </span>
           <button
             type="button"
             disabled={changedClauseUids.length === 0}
             onClick={() => handleJumpDiff(1)}
-            className="h-7 px-2 rounded border border-[#e5e8ec] hover:bg-[#f4f6f8] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2 rounded-[6px] border border-[#007d51]/35 bg-[#f3f9f6] text-[#007d51] font-medium hover:bg-[#007d51] hover:text-white hover:border-[#007d51] disabled:opacity-40 disabled:cursor-default disabled:hover:bg-[#f3f9f6] disabled:hover:text-[#007d51] transition cursor-pointer whitespace-nowrap"
           >
-            <span>下一处</span>
-            <ArrowDown className="w-3 h-3" />
+            下一处 ↓
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={currentPage <= 1}
@@ -994,19 +1105,20 @@ export function ContractCanvas({
               setCurrentPage(p);
               document.getElementById(`docx-page-${p}`)?.scrollIntoView({ behavior: "smooth" });
             }}
-            className="w-6 h-6 rounded border border-[#e5e8ec] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+            className="w-7 h-7 rounded-[6px] border border-[#e5e8ec] bg-white text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] disabled:opacity-40 disabled:cursor-default inline-flex items-center justify-center transition cursor-pointer"
+            aria-label="上一页"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
+            ‹
           </button>
           <select
-            aria-label="页码"
+            aria-label="切换页码"
             value={currentPage}
             onChange={(e) => {
               const p = Number(e.target.value);
               setCurrentPage(p);
               document.getElementById(`docx-page-${p}`)?.scrollIntoView({ behavior: "smooth" });
             }}
-            className="h-6 px-1.5 rounded border border-[#e5e8ec] text-[12px] bg-white"
+            className="h-7 px-1.5 rounded-[6px] border border-[#e5e8ec] text-[12px] text-[#131a22] bg-white cursor-pointer"
           >
             {pages.map((_, idx) => (
               <option key={idx + 1} value={idx + 1}>
@@ -1022,9 +1134,10 @@ export function ContractCanvas({
               setCurrentPage(p);
               document.getElementById(`docx-page-${p}`)?.scrollIntoView({ behavior: "smooth" });
             }}
-            className="w-6 h-6 rounded border border-[#e5e8ec] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+            className="w-7 h-7 rounded-[6px] border border-[#e5e8ec] bg-white text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] disabled:opacity-40 disabled:cursor-default inline-flex items-center justify-center transition cursor-pointer"
+            aria-label="下一页"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            ›
           </button>
         </div>
 
@@ -1032,74 +1145,84 @@ export function ContractCanvas({
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(70, z - 10))}
-            className="w-6 h-6 rounded border border-[#e5e8ec] hover:bg-[#f4f6f8] cursor-pointer"
+            className="w-7 h-7 rounded-[6px] border border-[#e5e8ec] bg-white text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] inline-flex items-center justify-center transition cursor-pointer"
+            aria-label="缩小"
           >
             −
           </button>
-          <span className="w-10 text-center text-[#4e565f]">{zoom}%</span>
+          <span className="min-w-[36px] text-center text-[#4e565f]">{zoom}%</span>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(150, z + 10))}
-            className="w-6 h-6 rounded border border-[#e5e8ec] hover:bg-[#f4f6f8] cursor-pointer"
+            className="w-7 h-7 rounded-[6px] border border-[#e5e8ec] bg-white text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] inline-flex items-center justify-center transition cursor-pointer"
+            aria-label="放大"
           >
             +
           </button>
         </div>
-      </div>
+      </footer>
 
-      {/* 6. Expanded Mode Draggable Floating AI Bar */}
+      {/* 6. Expanded Mode Draggable Floating AI Bar (.cv-float-ai) */}
       {expanded && (
         <div
           ref={floatRef}
-          className="absolute z-30 w-[min(540px,calc(100%-32px))]"
+          className={`absolute z-[13] w-[min(540px,calc(100%-40px))] flex flex-col gap-2 ${
+            !floatPos && !isDraggingFloat ? "animate-float-in" : ""
+          }`}
           style={
             floatPos
               ? { left: floatPos.x, top: floatPos.y }
               : { left: "50%", bottom: 60, transform: "translateX(-50%)" }
           }
+          aria-label="悬浮 AI 合同助手"
         >
           {floatingReply && (
             <div
-              className="mb-2 p-3 rounded-2xl border border-[#e5e8ec] bg-white/95 backdrop-blur-md text-[12.5px]"
-              style={{ boxShadow: "var(--shadow-lg)" }}
+              className="rounded-[14px] border border-[#e5e8ec] bg-white/[0.97] backdrop-blur-[10px] px-3 py-2.5 text-[12.5px] leading-[1.65] text-[#131a22] max-h-[170px] overflow-y-auto"
+              style={{ boxShadow: "0 8px 26px rgba(15, 23, 42, 0.11)" }}
             >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="font-semibold text-[#007d51]">EchoAI · 实时修订反馈</span>
+              <div className="flex items-center justify-between gap-2 mb-1.5 text-[12px] font-semibold text-[#007d51]">
+                <span>EchoAI · 实时修订反馈</span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={onRestoreToSplit}
-                    className="text-[11.5px] text-[#007d51] hover:underline cursor-pointer"
+                    className="text-[11.5px] font-medium text-[#4e565f] underline hover:text-[#007d51] cursor-pointer"
                   >
                     回到分栏会话 ↗
                   </button>
                   <button
                     type="button"
                     onClick={onClearFloatingReply}
-                    className="text-[#6b7280] hover:text-[#131a22] cursor-pointer"
+                    className="w-[22px] h-[22px] rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center cursor-pointer"
+                    aria-label="收起提示"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3 h-3" />
                   </button>
                 </div>
               </div>
-              <div className="max-h-36 overflow-y-auto whitespace-pre-wrap text-[#131a22] leading-relaxed">
-                {floatingReply}
-              </div>
+              <div className="whitespace-pre-wrap">{floatingReply}</div>
             </div>
           )}
 
           <div
-            className="flex items-center gap-2 px-3 py-2 rounded-full border border-[#dce2e8] bg-white/95 backdrop-blur-md"
-            style={{ boxShadow: "var(--shadow-lg)" }}
+            className="flex items-center gap-2 bg-white/[0.96] backdrop-blur-[12px] border border-[#d5dce3] focus-within:border-[#007d51] rounded-full py-1.5 pr-2 pl-2.5 transition"
+            style={{
+              boxShadow: "0 10px 30px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.05)",
+            }}
           >
             <div
               onPointerDown={onFloatPointerDown}
               onPointerMove={onFloatPointerMove}
               onPointerUp={onFloatPointerUp}
-              className="p-1 cursor-grab active:cursor-grabbing text-[#9ca3af] hover:text-[#4e565f]"
-              title="拖拽移动悬浮 AI 输入框"
+              className={`w-6 h-7 rounded-[6px] shrink-0 inline-flex items-center justify-center touch-none transition ${
+                isDraggingFloat
+                  ? "cursor-grabbing bg-[#f3f9f6] text-[#007d51]"
+                  : "cursor-grab text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#4e565f]"
+              }`}
+              title="按住拖动位置"
             >
-              <GripVertical className="w-4 h-4" />
+              <GripVertical className="w-[15px] h-[15px]" />
             </div>
             <input
               type="text"
@@ -1111,129 +1234,133 @@ export function ContractCanvas({
                   handleFloatSend();
                 }
               }}
-              placeholder="输入修订指令，如：把第 14 条争议解决改成向甲方住所地法院起诉"
-              className="flex-1 bg-transparent text-[13px] focus:outline-none text-[#131a22]"
+              placeholder="让 EchoAI 修订合同，例如：把第 14 条争议解决改成甲方住所地法院…"
+              className="flex-1 min-w-0 bg-transparent text-[13.5px] leading-[1.5] text-[#131a22] placeholder:text-[#9ca3af] py-1 px-0.5 focus:outline-none"
             />
             <button
               type="button"
               disabled={busyAi || !floatInput.trim()}
               onClick={handleFloatSend}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
-              style={{ background: "var(--primary)", boxShadow: "var(--shadow-brand)" }}
+              className="w-[30px] h-[30px] rounded-full inline-flex items-center justify-center shrink-0 transition cursor-pointer disabled:bg-[#e8ebef] disabled:text-[#9ca3af] disabled:cursor-default bg-[#007d51] text-white hover:bg-[#009d82]"
               aria-label="发送修订指令"
             >
-              <Send className="w-3.5 h-3.5" />
+              <ArrowUp className="w-[15px] h-[15px]" strokeWidth={2.2} />
             </button>
           </div>
         </div>
       )}
 
-      {/* 7. Full-Height Slide-Over Audit Drawer */}
-      {auditOpen && (
-        <>
-          <div
+      {/* 7. Full-Height Slide-Over Audit Drawer（常驻 DOM + transform 平滑滑入） */}
+      <div
+        onClick={() => setAuditOpen(false)}
+        className={`cr-log-scrim ${auditOpen ? "open" : ""}`}
+      />
+      <div
+        className={`cr-log-panel ${auditOpen ? "open" : ""}`}
+        aria-hidden={!auditOpen}
+        aria-label="修订与审计记录"
+      >
+        <div
+          className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <div className="text-[13.5px] font-semibold text-[#131a22]">
+            修订与审计记录
+            <small className="font-normal text-[#9ca3af] text-[12px] ml-1.5">
+              {contract.currentVersionLabel} · {auditEvents.length} 条
+            </small>
+          </div>
+          <button
+            type="button"
             onClick={() => setAuditOpen(false)}
-            className="absolute inset-0 top-12 z-20"
-            style={{ background: "rgba(15, 23, 42, 0.14)" }}
-          />
-          <div
-            className="absolute top-12 right-0 bottom-0 w-[min(340px,88%)] bg-white border-l z-30 flex flex-col"
-            style={{ borderColor: "var(--border)", boxShadow: "var(--shadow-lg)" }}
+            className="w-[22px] h-[22px] rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center cursor-pointer"
+            aria-label="收起记录"
           >
-            <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
-              <div>
-                <div className="text-[14px] font-semibold text-[#131a22]">修订与审计记录</div>
-                <div className="text-[11.5px] text-[#6b7280]">
-                  最新 {contract.currentVersionLabel} · 共 {auditEvents.length} 条
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAuditOpen(false)}
-                className="p-1 rounded-lg hover:bg-[#f4f6f8] text-[#6b7280] cursor-pointer"
+            <X className="w-[14px] h-[14px]" />
+          </button>
+        </div>
+
+        <div
+          className="px-3 py-2 border-b flex items-center gap-1 shrink-0 bg-[#fafafa]"
+          style={{ borderColor: "var(--side-line)" }}
+        >
+          {(
+            [
+              { id: "all", label: `全部` },
+              { id: "edit", label: `正文修改` },
+              { id: "audit", label: `确认与导出` },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setAuditTab(t.id)}
+              className={`h-[26px] px-[9px] rounded-full text-[12px] border transition cursor-pointer ${
+                auditTab === t.id
+                  ? "bg-white border-[#e5e8ec] text-[#131a22] font-medium"
+                  : "border-transparent text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22]"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 py-3">
+          <ul className="flex flex-col gap-2.5 list-none m-0 p-0">
+            {filteredAudit.slice(0, auditLimit).map((ev) => (
+              <li
+                key={ev.id}
+                onClick={() => ev.clauseUid && handleJumpToClause(ev.clauseUid)}
+                className={`flex items-start gap-[9px] px-2.5 py-2 rounded-[10px] border border-[#f5f5f5] bg-white text-[12.5px] leading-[1.5] text-[#4e565f] transition ${
+                  ev.clauseUid ? "cursor-pointer hover:border-[#007d51] hover:bg-[#f3f9f6]" : ""
+                }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-3 py-2 border-b flex items-center gap-1" style={{ borderColor: "var(--border)" }}>
-              {(
-                [
-                  { id: "all", label: `全部 ${auditEvents.length}` },
-                  { id: "edit", label: `正文修改 ${auditEvents.filter((e) => e.kind === "edit").length}` },
-                  { id: "audit", label: `确认与导出 ${auditEvents.filter((e) => e.kind === "audit").length}` },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setAuditTab(t.id)}
-                  className={`px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer ${
-                    auditTab === t.id
-                      ? "bg-[#e8f5ef] text-[#007d51]"
-                      : "text-[#4e565f] hover:bg-[#f4f6f8]"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
-              {filteredAudit.slice(0, auditLimit).map((ev) => (
-                <div
-                  key={ev.id}
-                  onClick={() => ev.clauseUid && handleJumpToClause(ev.clauseUid)}
-                  className={`p-2.5 rounded-xl border border-[#eef0f3] text-[12px] ${
-                    ev.clauseUid ? "hover:border-[#007d51]/40 hover:bg-[#f3f9f6]/60 cursor-pointer" : ""
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{
-                          background:
-                            ev.actorType === "user"
-                              ? "var(--primary)"
-                              : ev.actorType === "ai"
-                                ? "var(--info)"
-                                : "var(--text-3)",
-                        }}
-                      />
-                      <span className="font-semibold text-[#131a22] truncate">{ev.actor}</span>
-                    </div>
+                <span
+                  className="w-[7px] h-[7px] rounded-full mt-[6px] shrink-0"
+                  style={{
+                    background:
+                      ev.actorType === "user"
+                        ? "var(--primary)"
+                        : ev.actorType === "ai"
+                          ? "var(--info)"
+                          : "var(--text-3)",
+                  }}
+                />
+                <div className="flex-1 min-w-0">
+                  <div>
+                    <b className="font-semibold text-[#131a22]">{ev.actor}</b>
                     {ev.versionLabel ? (
-                      <span className="px-1.5 py-0.2 rounded bg-[#e8f5ef] text-[#007d51] text-[10.5px] font-medium shrink-0">
+                      <span className="inline-block ml-1.5 px-[5px] rounded-[6px] bg-[#f3f9f6] text-[#007d51] text-[11px] font-medium">
                         {ev.versionLabel}
                       </span>
                     ) : (
-                      <span className="px-1.5 py-0.2 rounded bg-[#f4f6f8] text-[#6b7280] text-[10.5px] shrink-0">
+                      <span className="inline-block ml-1.5 px-[5px] rounded-[6px] bg-[#ebeff2] text-[#4e565f] text-[11px]">
                         审计留痕
                       </span>
                     )}
                   </div>
-                  <div className="text-[#4e565f] leading-snug">{ev.detail}</div>
-                  <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#9ca3af]">
+                  <div className="mt-0.5">{ev.detail}</div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-[#9ca3af] tabular-nums">
                     <span>{new Date(ev.createdAt).toLocaleString("zh-CN", { hour12: false })}</span>
-                    {ev.clauseUid && <span className="text-[#007d51]">点击定位条款 →</span>}
+                    {ev.clauseUid && <span className="text-[#007d51]">定位条款 →</span>}
                   </div>
                 </div>
-              ))}
+              </li>
+            ))}
+          </ul>
 
-              {filteredAudit.length > auditLimit && (
-                <button
-                  type="button"
-                  onClick={() => setAuditLimit((n) => n + 20)}
-                  className="w-full py-1.5 rounded-lg border border-[#e5e8ec] text-[12px] text-[#4e565f] hover:bg-[#f4f6f8] cursor-pointer"
-                >
-                  加载更早记录
-                </button>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+          {filteredAudit.length > auditLimit && (
+            <button
+              type="button"
+              onClick={() => setAuditLimit((n) => n + 20)}
+              className="w-full mt-2.5 h-8 rounded-[6px] border border-[#e5e8ec] bg-[#fafafa] hover:bg-[#ebeff2] text-[#4e565f] hover:text-[#131a22] text-[12px] transition cursor-pointer"
+            >
+              加载更早记录
+            </button>
+          )}
+        </div>
+      </div>
     </aside>
   );
 }

@@ -305,3 +305,45 @@ test("text-layer PDF and Markdown import through multipart with stable clause ID
   assert.equal(inserted[0].clauseUid, original[0].clauseUid);
   assert.equal(inserted[2].clauseUid, original[1].clauseUid);
 });
+
+test("hit-test is admin-guarded and QA feedback indexes only after admin approval", async () => {
+  const { POST: hitTest } = await import("../src/app/api/kb/hit-test/route");
+  const { POST: submitQa } = await import("../src/app/api/kb/qa/route");
+  const { PATCH: reviewQa, DELETE: removeQa } = await import("../src/app/api/kb/qa/[id]/route");
+
+  const deniedHit = await hitTest(request("POST", { query: "竞业限制补偿金" }));
+  assert.equal(deniedHit.status, 403);
+
+  const uniquePhrase = "星辰量子保密补偿口径998";
+  const submitted = await submitQa(request("POST", {
+    kbId: "kb2",
+    category: "labor",
+    question: `如何处理${uniquePhrase}？`,
+    answer: `经法务部确认，${uniquePhrase}必须按月支付且不低于离职前十二个月平均工资的30%。`,
+    sourceType: "saved_turn",
+    status: "approved", // non-admin must still be forced to pending
+  }));
+  assert.equal(submitted.status, 201);
+  const { qaEntry } = await submitted.json();
+  assert.equal(qaEntry.status, "pending");
+
+  const adminHeaders = { "x-echoai-admin-mode": "true" };
+  const beforeApprove = await (await hitTest(request("POST", { query: uniquePhrase }, undefined, adminHeaders))).json();
+  assert.equal(beforeApprove.chunks.some((c: { id: string }) => c.id === qaEntry.id), false);
+
+  const deniedApprove = await reviewQa(request("PATCH", { status: "approved" }), context(qaEntry.id));
+  assert.equal(deniedApprove.status, 403);
+
+  const approved = await reviewQa(request("PATCH", { status: "approved" }, undefined, adminHeaders), context(qaEntry.id));
+  assert.equal(approved.status, 200);
+  assert.equal((await approved.json()).qaEntry.status, "approved");
+
+  const afterApprove = await (await hitTest(request("POST", { query: uniquePhrase }, undefined, adminHeaders))).json();
+  assert.equal(afterApprove.chunks.some((c: { id: string; sourceType: string }) => c.id === qaEntry.id && c.sourceType === "qa"), true);
+  assert.ok(afterApprove.chunks[0].score >= 15);
+
+  const deleted = await removeQa(request("DELETE", undefined, undefined, adminHeaders), context(qaEntry.id));
+  assert.equal(deleted.status, 200);
+  const afterDelete = await (await hitTest(request("POST", { query: uniquePhrase }, undefined, adminHeaders))).json();
+  assert.equal(afterDelete.chunks.some((c: { id: string }) => c.id === qaEntry.id), false);
+});

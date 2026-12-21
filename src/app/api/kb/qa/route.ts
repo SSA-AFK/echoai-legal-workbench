@@ -1,0 +1,46 @@
+import { getDb, transaction } from "@/lib/db";
+import { readJson, respond } from "@/lib/http";
+import { libraryName, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/knowledge";
+import { audit, id, now, preferences } from "@/lib/store";
+import type { KbQaEntryRecord } from "@/lib/types";
+
+export const runtime = "nodejs";
+
+export function GET(): Response {
+  return Response.json({ qaEntries: listQaEntries() });
+}
+
+export function POST(request: Request): Promise<Response> {
+  return respond(async () => {
+    const input = await readJson(request, qaSubmitInput);
+    const isAdmin = request.headers.get("x-echoai-admin-mode") === "true";
+    const actor = preferences().name;
+    const status = isAdmin && input.status === "approved" ? "approved" : "pending";
+    const timestamp = now();
+
+    return transaction(getDb(), () => {
+      const entry: KbQaEntryRecord = {
+        id: id(),
+        kbId: input.kbId,
+        kbName: libraryName(input.kbId),
+        category: input.category,
+        question: input.question,
+        answer: input.answer,
+        status,
+        sourceType: input.sourceType,
+        sourceId: input.sourceId ?? null,
+        submittedBy: actor,
+        reviewedBy: status === "approved" ? actor : null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      writeQaEntry(entry);
+      audit(null, status === "approved" ? "admin_qa_created" : "qa_feedback_submitted", {
+        qaId: entry.id,
+        kbId: entry.kbId,
+        sourceType: entry.sourceType,
+      });
+      return Response.json({ qaEntry: entry }, { status: 201 });
+    });
+  });
+}

@@ -1,12 +1,14 @@
 @import "tailwindcss";
 
 :root {
+  /* ---- 骨架色 ---- */
   --background: #ffffff;
   --foreground: #131a22;
   --text-2: #4e565f;
   --text-3: #9ca3af;
   --border: #e5e8ec;
   --secondary: #ebeff2;
+  --sidebar-bg: #f5f8f6;
   --side-bg: #fafafa;
   --side-line: #f5f5f5;
   --side-hover: #ebeff2;
@@ -15,26 +17,48 @@
   --overlay: rgba(15, 23, 42, 0.4);
   --scroll-thumb: #d3d9df;
 
+  /* ---- 品牌色 ---- */
   --primary: #007d51;
   --primary-hover: #009d82;
   --primary-foreground: #f9fafc;
   --brand-soft: #d2ecdd;
   --brand-tint: #f3f9f6;
 
+  /* ---- 状态色 ---- */
   --success: #1a8a51;
   --warning: #da950b;
   --info: #3080bc;
   --danger: #d03739;
 
+  /* ---- 圆角 ---- */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 16px;
+  --r-2xl: 20px;
+  --r-pill: 9999px;
+
+  /* ---- 字体 ---- */
   --font-sans: "IBM Plex Sans", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num: "IBM Plex Sans", "Noto Sans SC", system-ui, sans-serif;
   --docx-font-body: "Times New Roman", "SimSun", "宋体", "Songti SC", "Noto Serif SC", Georgia, serif;
   --docx-font-size: 13.5px;
 
+  /* ---- 阴影 ---- */
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
   --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.03), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
   --shadow-pop: 0 2px 8px rgba(15, 23, 42, 0.18);
   --shadow-lg: 0 4px 16px rgba(15, 23, 42, 0.14);
   --shadow-brand: 0 1px 3px rgba(0, 102, 71, 0.3), 0 0 24px -2px rgba(0, 125, 81, 0.5);
+  --focus-ring: 0 0 0 2px rgba(0, 125, 81, 0.72);
+
+  /* ---- 动效 ---- */
+  --side-w: 224px;
+  --side-rail: 60px;
+  --side-duration: 240ms;
+  --side-motion: 240ms cubic-bezier(0.25, 0.75, 0.25, 1);
+  --dur: 0.16s;
+  --ease: ease;
 }
 
 * {
@@ -46,18 +70,42 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
+}
+
+body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  overflow: hidden;
 }
 
-/* Custom thin scrollbars */
+::selection {
+  background: var(--brand-soft);
+  color: var(--foreground);
+}
+
+textarea {
+  caret-color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Custom scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -65,9 +113,42 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--scroll-thumb);
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
-/* Breathing Green Glow on Home */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- 侧栏平滑收起动效（对齐 ToB.html） ---------- */
+.echo-side {
+  width: var(--side-w);
+  background: var(--side-bg);
+  border-right: 1px solid var(--side-line);
+  transition: width var(--side-motion);
+}
+.echo-side.is-collapsed {
+  width: var(--side-rail);
+}
+.echo-side-fade {
+  transition: opacity 140ms ease 45ms, visibility 140ms ease 45ms;
+}
+.echo-side.is-collapsed .echo-side-fade {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 90ms ease-out, visibility 90ms ease-out;
+}
+
+/* ---------- 首页品牌绿呼吸光晕（对齐 ToB.html） ---------- */
 @keyframes glowBreath {
   0%,
   100% {
@@ -89,6 +170,7 @@ body {
   filter: blur(28px);
   pointer-events: none;
   z-index: 0;
+  will-change: opacity;
   background: radial-gradient(
     closest-side,
     rgba(0, 125, 81, 0.09) 0%,
@@ -105,7 +187,280 @@ body {
   }
 }
 
-/* AI Clause Pulse */
+/* ---------- 问候语逐字呈现（对齐 ToB.html .empty h1 .ch） ---------- */
+.greeting-ch {
+  display: inline-block;
+  opacity: 0;
+  transform: translateY(6px);
+  transition-property: opacity, transform;
+  transition-timing-function: ease;
+}
+.greeting-ch.in {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .greeting-ch {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* ---------- 建议问题胶囊（对齐 ToB.html .qchip） ---------- */
+.qchip {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: #ffffff;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.qchip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  transform: translateX(2px);
+}
+.qchip .arw {
+  color: var(--text-2);
+  transition: color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.qchip:hover .arw {
+  color: var(--primary);
+  transform: translate(1px, -1px);
+}
+
+/* ---------- 输入区富文本卡片（对齐 ToB.html .composer） ---------- */
+.echo-composer {
+  background: #ffffff;
+  border: 1px solid #dce2e8;
+  border-radius: var(--r-xl);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.echo-composer:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(0, 125, 81, 0.12), 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+/* ---------- 弹层 / 悬浮条 / 光标 / Toast 动效 ---------- */
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-pop {
+  animation: popIn var(--dur) var(--ease);
+}
+
+@keyframes floatIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.animate-float-in {
+  animation: floatIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes blinkCaret {
+  50% {
+    opacity: 0;
+  }
+}
+.echo-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  background: var(--primary);
+  vertical-align: -2px;
+  margin-left: 2px;
+  animation: blinkCaret 1s steps(1) infinite;
+}
+
+.echo-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translate(-50%, 10px);
+  max-width: calc(100vw - 32px);
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 12px;
+  padding: 10px 16px;
+  border-radius: var(--r-md);
+  z-index: 90;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: var(--shadow-pop);
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.echo-toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---------- 回到最新浮动按钮（对齐 ToB.html .jump） ---------- */
+.echo-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%) translateY(6px);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-pill);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 10;
+  cursor: pointer;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.echo-jump.show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+.echo-jump:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+/* ---------- AI 回复操作栏（对齐 ToB.html .acts） ---------- */
+.echo-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 8px;
+  opacity: 0.6;
+  transition: opacity var(--dur) var(--ease);
+}
+.echo-msg-ai:hover .echo-acts,
+.echo-acts:focus-within {
+  opacity: 1;
+}
+
+/* ---------- 右侧合同画布滑入动效（对齐 ToB.html .canvas） ---------- */
+.echo-canvas-shell {
+  flex: none;
+  overflow: hidden;
+  border-left: 0 solid var(--border);
+  box-shadow: -8px 0 28px rgba(15, 23, 42, 0.06);
+  transition: width 340ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease, border-left-width 220ms ease;
+  will-change: width, opacity;
+}
+.echo-canvas-shell.is-open {
+  border-left-width: 1px;
+}
+.echo-canvas-shell.is-expanded {
+  flex: 1;
+  box-shadow: none;
+}
+.echo-canvas-shell.is-resizing {
+  transition: none !important;
+}
+.echo-canvas-inner {
+  width: 100%;
+  height: 100%;
+  transform: translateX(28px);
+  opacity: 0;
+  transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1), opacity 240ms ease;
+}
+.echo-canvas-shell.is-open .echo-canvas-inner {
+  transform: translateX(0);
+  opacity: 1;
+}
+.echo-canvas-shell.is-resizing .echo-canvas-inner {
+  transition: none !important;
+}
+
+/* ---------- 审计记录滑出抽屉（对齐 ToB.html .cr-log-panel） ---------- */
+.cr-log-scrim {
+  position: absolute;
+  top: 48px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  background: rgba(15, 23, 42, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
+}
+.cr-log-scrim.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cr-log-panel {
+  position: absolute;
+  top: 48px;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  width: min(340px, 88%);
+  background: #ffffff;
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 32px rgba(15, 23, 42, 0.1);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 280ms;
+}
+.cr-log-panel.open {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
+}
+
+/* ---------- 知识库右侧文档预览抽屉（对齐 ToB.html .peek） ---------- */
+.echo-peek {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 80;
+  width: min(660px, 54vw);
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border-left: 1px solid var(--border);
+  box-shadow: -16px 0 44px rgba(15, 23, 42, 0.1);
+  transform: translateX(100%);
+  pointer-events: none;
+  transition: transform 0.26s ease;
+}
+.echo-peek.open {
+  transform: none;
+  pointer-events: auto;
+}
+
+/* ---------- AI 条款脉冲（对齐 ToB.html .cr-clause.ai-editing） ---------- */
 @keyframes aiPulse {
   0%,
   100% {
@@ -120,83 +475,138 @@ body {
   animation: aiPulse 1.1s ease-in-out 2;
 }
 
-/* Diff Inline Styles */
+/* ---------- Diff 红删绿增（对齐 ToB.html） ---------- */
 .diff-del {
-  background: rgba(208, 55, 57, 0.08);
+  background: rgba(208, 55, 57, 0.07);
   color: #b91c1c;
   text-decoration: line-through;
   text-decoration-color: #b91c1c;
   padding: 0 1px;
-  border-radius: 2px;
 }
 
 .diff-ins {
-  background: rgba(0, 125, 81, 0.08);
+  background: rgba(0, 125, 81, 0.07);
   color: #006642;
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-color: rgba(0, 125, 81, 0.6);
   padding: 0 1px;
-  border-radius: 2px;
 }
 
-/* Word Revision Margin Bar */
+/* ---------- Word A4 纸张与标尺（对齐 ToB.html） ---------- */
+.docx-paper-bg {
+  background: #e5e8ed;
+}
+
+.docx-ruler-inner span {
+  position: relative;
+  padding-bottom: 1px;
+}
+.docx-ruler-inner span::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 1px;
+  height: 3px;
+  background: #b0b7c3;
+}
+
+.docx-page {
+  width: min(650px, 100%);
+  min-height: 860px;
+  padding: 42px 56px 38px;
+  background: #ffffff;
+  border: 1px solid #cfd5de;
+  border-radius: 1px;
+  color: #111111;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1), 0 6px 20px rgba(15, 23, 42, 0.06);
+  font-family: var(--docx-font-body);
+  font-size: var(--docx-font-size);
+  line-height: 1.92;
+  transition: border-color 180ms ease;
+}
+
+.docx-parties-table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 0 0 18px;
+  font-size: 0.94em;
+  line-height: 1.75;
+  color: #111111;
+}
+.docx-parties-table td {
+  padding: 5px 8px;
+  border: 1px solid #4b5563;
+  vertical-align: top;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.docx-parties-table td.lbl {
+  width: 21%;
+  background: #f8f9fa;
+  font-weight: 700;
+  color: #111111;
+}
+.docx-parties-table td.val {
+  width: 29%;
+  color: #111111;
+}
+
+.docx-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0 12px;
+  font-size: 0.9em;
+  line-height: 1.65;
+  color: #111111;
+}
+.docx-data-table th,
+.docx-data-table td {
+  border: 1px solid #374151;
+  padding: 5px 8px;
+  text-align: left;
+}
+.docx-data-table th {
+  background: #f3f4f6;
+  font-weight: 700;
+  text-align: center;
+}
+.docx-data-table td.num {
+  text-align: right;
+  font-family: "Times New Roman", serif;
+  white-space: nowrap;
+}
+
 .cr-clause {
   position: relative;
-  padding: 6px 8px;
-  border-radius: 6px;
-  transition: background 0.16s ease, box-shadow 0.16s ease;
+  padding: 2px 0;
+  margin: 0 0 12px;
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 
 .cr-clause.has-diff::before {
   content: "";
   position: absolute;
-  left: -18px;
+  left: -20px;
   top: 6px;
-  bottom: 6px;
+  bottom: 4px;
   width: 2.5px;
   background: #b91c1c;
-  border-radius: 2px;
+  border-radius: 1px;
 }
 
 .cr-clause.is-focus-diff {
-  background: rgba(0, 125, 81, 0.055);
+  background: rgba(0, 125, 81, 0.045);
   box-shadow: inset 3px 0 0 var(--primary);
+  padding-left: 8px;
+  margin-left: -8px;
 }
 
-/* DOCX A4 Paper */
-.docx-paper-bg {
-  background: #e5e8ed;
-}
-
-.docx-page {
-  width: min(650px, 100%);
-  min-height: 820px;
-  padding: 40px 52px 36px;
-  background: #ffffff;
-  border: 1px solid #cfd5de;
-  color: #111111;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
-  font-family: var(--docx-font-body);
-  font-size: var(--docx-font-size);
-  line-height: 1.9;
-}
-
-/* Composer focus ring */
-.echo-composer {
-  background: #ffffff;
-  border: 1px solid #dce2e8;
-  border-radius: 16px;
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.echo-composer:focus-within {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(0, 125, 81, 0.12);
-}
-
-/* Resizer bar */
+/* ---------- 可拖拽分隔条（对齐 ToB.html .cv-resizer） ---------- */
 .cv-resizer {
   width: 8px;
   margin-inline: -4px;
@@ -204,20 +614,50 @@ body {
   position: relative;
   z-index: 20;
   flex-shrink: 0;
+  touch-action: none;
 }
-
 .cv-resizer::after {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 3px;
+  left: 50%;
   width: 2px;
+  transform: translateX(-50%);
   background: transparent;
-  transition: background 0.15s ease;
+  transition: background 140ms ease;
 }
-
 .cv-resizer:hover::after,
 .cv-resizer.is-dragging::after {
   background: var(--primary);
+}
+
+/* ---------- 切换开关（对齐 ToB.html .st-switch） ---------- */
+.st-switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  background: #cfd6de;
+  transition: background var(--dur) var(--ease);
+  flex: none;
+  cursor: pointer;
+}
+.st-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  background: #ffffff;
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur) var(--ease);
+}
+.st-switch[aria-checked="true"] {
+  background: var(--primary);
+}
+.st-switch[aria-checked="true"]::after {
+  transform: translateX(16px);
 }

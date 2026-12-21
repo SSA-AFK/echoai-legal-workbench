@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS kb_chunks(
   id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE, content TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(chunk_id UNINDEXED, title, tokens, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS kb_qa_entries(
+  id TEXT PRIMARY KEY, kb_id TEXT NOT NULL REFERENCES kb_libraries(id),
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')), data TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_qa_fts USING fts5(qa_id UNINDEXED, question_tokens, answer_tokens, tokenize='unicode61');
 CREATE TABLE IF NOT EXISTS playbook_rules(id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, contract_id TEXT REFERENCES contracts(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), data TEXT NOT NULL);

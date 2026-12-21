@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { KbDocumentRecord } from "./types";
+import type { KbDocumentRecord, KbQaEntryRecord } from "./types";
 
 export function tokenize(text: string): string[] {
   const words = text.normalize("NFKC").toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? [];
@@ -32,4 +32,18 @@ export function indexDocument(db: DatabaseSync, document: KbDocumentRecord): voi
       if (start + 800 >= characters.length) break;
     }
   }
+}
+
+export function removeQaIndex(db: DatabaseSync, qaId: string): void {
+  db.prepare("DELETE FROM kb_qa_fts WHERE qa_id = ?").run(qaId);
+}
+
+export function indexQaEntry(db: DatabaseSync, entry: KbQaEntryRecord): void {
+  removeQaIndex(db, entry.id);
+  if (entry.status !== "approved") return;
+  db.prepare("INSERT INTO kb_qa_fts VALUES (?, ?, ?)").run(
+    entry.id,
+    tokenize(entry.question).join(" "),
+    tokenize(entry.answer).join(" ")
+  );
 }

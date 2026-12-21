@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { getDb } from "./db";
 import { category, HttpError, nonempty, stance } from "./http";
-import { indexDocument } from "./indexing";
+import { indexDocument, indexQaEntry, removeQaIndex } from "./indexing";
 import { encode, rows } from "./store";
-import type { KbDocumentRecord, PlaybookRuleRecord } from "./types";
+import type { KbDocumentRecord, KbQaEntryRecord, PlaybookRuleRecord } from "./types";
 
 const terms = z.array(nonempty.max(160)).max(60);
 const librarySchema = z.object({ kbId: nonempty });
@@ -19,6 +19,24 @@ export const ruleInput = librarySchema.extend({
     threshold: z.number().finite().nonnegative(), missing: z.boolean().optional(),
   }).optional() }).nullable().optional(),
   recommendedClause: z.string(),
+});
+
+export const qaSubmitInput = z.object({
+  kbId: nonempty.default("kb2"),
+  category: z.union([category, z.literal("general")]).default("general"),
+  question: nonempty.max(600),
+  answer: nonempty.max(8000),
+  sourceType: z.enum(["saved_turn", "hit_test", "manual"]).default("manual"),
+  sourceId: z.string().nullable().optional(),
+  status: z.enum(["pending", "approved"]).optional(),
+});
+
+export const qaPatchInput = z.object({
+  kbId: nonempty.optional(),
+  category: z.union([category, z.literal("general")]).optional(),
+  question: nonempty.max(600).optional(),
+  answer: nonempty.max(8000).optional(),
+  status: z.enum(["pending", "approved", "rejected"]).optional(),
 });
 
 export function libraryName(id: string): string {
@@ -53,4 +71,28 @@ export function writeDocument(document: KbDocumentRecord): void {
     ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, data = excluded.data`)
     .run(document.id, document.kbId, encode(document));
   indexDocument(db, document);
+}
+
+export function listQaEntries(): KbQaEntryRecord[] {
+  return rows<KbQaEntryRecord>("SELECT data FROM kb_qa_entries ORDER BY rowid DESC");
+}
+
+export function qaEntryById(id: string): KbQaEntryRecord {
+  const entry = rows<KbQaEntryRecord>("SELECT data FROM kb_qa_entries WHERE id = ?", id)[0];
+  if (!entry) throw new HttpError(404, "标准 QA 条目不存在");
+  return entry;
+}
+
+export function writeQaEntry(entry: KbQaEntryRecord): void {
+  const db = getDb();
+  db.prepare(`INSERT INTO kb_qa_entries VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, status = excluded.status, data = excluded.data`)
+    .run(entry.id, entry.kbId, entry.status, encode(entry));
+  indexQaEntry(db, entry);
+}
+
+export function deleteQaEntry(id: string): void {
+  const db = getDb();
+  removeQaIndex(db, id);
+  db.prepare("DELETE FROM kb_qa_entries WHERE id = ?").run(id);
 }

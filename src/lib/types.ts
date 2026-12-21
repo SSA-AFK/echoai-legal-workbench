@@ -164,8 +164,58 @@ export interface ConversationRecord {
   updatedAt: string;
 }
 
+export type QaEntryStatus = "pending" | "approved" | "rejected";
+
+export interface KbQaEntryRecord {
+  id: string;
+  kbId: string;
+  kbName: string;
+  category: ContractCategory | "general";
+  question: string;
+  answer: string;
+  status: QaEntryStatus;
+  sourceType: "saved_turn" | "hit_test" | "manual";
+  sourceId?: string | null;
+  submittedBy: string;
+  reviewedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HitTestChunkResult {
+  sourceType: "kb" | "qa";
+  id: string;
+  documentId: string;
+  title: string;
+  kbName: string;
+  category: string;
+  excerpt: string;
+  score: number;
+  rawBm25: number;
+  matchedTerms: string[];
+}
+
+export interface HitTestRuleResult {
+  id: string;
+  dimension: string;
+  category: ContractCategory;
+  stance: Stance;
+  riskLevel: RiskLevel;
+  kbName: string;
+  hardStop: string;
+  matchedKeywords: string[];
+}
+
+export interface HitTestResponse {
+  query: string;
+  tokens: string[];
+  chunks: HitTestChunkResult[];
+  rules: HitTestRuleResult[];
+  durationMs: number;
+}
+
 export interface CitationItem {
-  sourceType: "kb" | "playbook" | "clause";
+  sourceType: "kb" | "playbook" | "clause" | "qa";
   id: string;
   title: string;
   excerpt: string;

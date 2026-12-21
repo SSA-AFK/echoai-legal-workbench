@@ -12,6 +12,7 @@
 | `audit_events` | **仅追加审计日志（Append-Only）** | 与版本号彻底解耦。记录 `export_docx_redline`、`export_docx_clean`、`export_pdf`、`finding_accepted`、`finding_ignored`、`finalize_locked`、`draft_saved`、`edits_discarded`、`admin_rule_updated` 等合规留痕。 |
 | `conversations` / `messages` | 会话持久化 | 多会话列表与消息流，保存每轮 AI 路由结果（`route_intent`、`citations_json`、`engine_mode`、`warnings_json`、`steps_json`）。 |
 | `kb_documents` / `kb_chunks` / `kb_chunks_fts` | 企业知识库与检索索引 | 默认只读、管理员视图可热更新；`kb_chunks_fts` 为基于 `unicode61` 的中文二元组 FTS5 索引表。 |
+| `kb_qa_entries` / `kb_qa_fts` | 标准 QA 沉淀与索引 | 存储法务反哺及管理员维护的标准 QA（`pending`/`approved`/`rejected`）；仅 `approved` 条目写入 `kb_qa_fts` 并参与检索召回。 |
 | `playbook_rules` | Policy-as-Code 规则表 | 存储 4 类合同的红/黄/绿标准、触发关键词/正则、甲方/乙方立场规则与推荐改写措辞，支持管理员视图热更新。 |
 | `saved_turns` | 已保存问答 | 收藏的单轮高质量法务问答。 |
 | `user_preferences` | 本地偏好 | 单行存储当前法务姓名（改名实时同步后续执行人）、默认立场、默认导出格式、合同字体字号等；部门与角色为只读字段。 |

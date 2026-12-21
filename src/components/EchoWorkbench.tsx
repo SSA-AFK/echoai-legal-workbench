@@ -3,14 +3,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Bookmark,
-  CheckCircle2,
+  Check,
   ChevronDown,
   Copy,
   FileText,
+  Mic,
   Plus,
-  Send,
+  Share,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -18,6 +21,7 @@ import type {
   ConversationRecord,
   EngineMode,
   ExportFormat,
+  KbQaEntryRecord,
   MessageRecord,
   PlaybookRuleRecord,
   SavedTurnRecord,
@@ -43,12 +47,130 @@ const DEFAULT_PREFS: UserPreferences = {
   notify: true,
 };
 
+/** 对齐 ToB.html 问候语逐字呈现 + 循环重播动效 */
+function AnimatedGreeting({ name }: { name: string }) {
+  const [phase, setPhase] = useState<"init" | "in" | "out">("init");
+
+  const text = useMemo(() => {
+    const h = new Date().getHours();
+    const prefix =
+      h < 6 ? "凌晨了，" : h < 11 ? "早上好，" : h < 14 ? "中午好，" : h < 18 ? "下午好，" : "晚上好，";
+    return `${prefix}${name}`;
+  }, [name]);
+
+  const chars = useMemo(() => Array.from(text), [text]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setPhase("in");
+      return;
+    }
+
+    const IN_STEP = 62;
+    const IN_DUR = 340;
+    const HOLD = 3000;
+    const OUT_STEP = 26;
+    const OUT_DUR = 260;
+    const GAP = 640;
+
+    let timer: ReturnType<typeof setTimeout>;
+    const show = () => {
+      setPhase("in");
+      timer = setTimeout(hide, IN_STEP * Math.max(0, chars.length - 1) + IN_DUR + HOLD);
+    };
+    const hide = () => {
+      setPhase("out");
+      timer = setTimeout(show, OUT_STEP * Math.max(0, chars.length - 1) + OUT_DUR + GAP);
+    };
+
+    timer = setTimeout(show, 200);
+    return () => clearTimeout(timer);
+  }, [chars.length, text]);
+
+  return (
+    <h1
+      className="text-[24px] font-semibold tracking-[-0.025em] leading-[1.4] text-[#131a22]"
+      aria-label={text}
+    >
+      {chars.map((ch, idx) => {
+        const isIn = phase === "in";
+        const delay = isIn ? idx * 62 : idx * 26;
+        const duration = isIn ? 340 : 260;
+        return (
+          <span
+            key={`${idx}-${ch}`}
+            aria-hidden="true"
+            className={`greeting-ch ${isIn ? "in" : ""}`}
+            style={{
+              transitionDelay: `${delay}ms`,
+              transitionDuration: `${duration}ms`,
+            }}
+          >
+            {ch === " " ? "\u00a0" : ch}
+          </span>
+        );
+      })}
+    </h1>
+  );
+}
+
+/** 对齐 ToB.html Agent 工作记录行（绿勾 + 标题 + 步骤·耗时 + 折叠箭头） */
+function AgentTraceRow({
+  steps,
+  durationSec,
+  engineMode,
+}: {
+  steps: string[];
+  durationSec?: number | null;
+  engineMode?: EngineMode | null;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="mb-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex items-center gap-3 w-full py-1.5 px-2 -mx-2 rounded-[6px] text-left hover:bg-[#ebeff2] active:scale-[0.996] transition cursor-pointer"
+      >
+        <span className="w-[17px] h-[17px] shrink-0 text-[#007d51] flex items-center justify-center">
+          <Check className="w-[17px] h-[17px]" strokeWidth={2.4} />
+        </span>
+        <span className="text-[14px] font-medium leading-5 text-[#131a22]">
+          已完成 {steps.length} 步自动路由
+        </span>
+        <span className="text-[14px] leading-5 text-[#4e565f]">
+          {durationSec ? `${durationSec.toFixed(1)}s` : ""}
+          {engineMode === "live_llm" ? " · 实时模型" : ""}
+        </span>
+        <ChevronDown
+          className={`ml-auto w-4 h-4 shrink-0 text-[#9ca3af] transition-transform duration-[160ms] ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+      {open && (
+        <div className="pt-1 pb-2 pl-[29px] flex flex-col gap-2">
+          {steps.map((s, si) => (
+            <div key={si} className="flex items-start gap-2 text-[13px] leading-5 text-[#4e565f]">
+              <span className="w-[5px] h-[5px] rounded-full bg-[#9ca3af] mt-[8px] shrink-0" />
+              <span>{s}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function EchoWorkbench() {
   const [loading, setLoading] = useState(true);
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [kbs, setKbs] = useState<KbLibraryItem[]>([]);
   const [playbookRules, setPlaybookRules] = useState<PlaybookRuleRecord[]>([]);
+  const [qaEntries, setQaEntries] = useState<KbQaEntryRecord[]>([]);
   const [savedTurns, setSavedTurns] = useState<SavedTurnRecord[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [engineMode, setEngineMode] = useState<EngineMode>("offline_demo");
@@ -61,8 +183,9 @@ export function EchoWorkbench() {
   const [busyAi, setBusyAi] = useState(false);
   const [busyReview, setBusyReview] = useState(false);
 
-  // Live Canvas state
+  // Live Canvas state + smooth slide-in open state
   const [activeDetail, setActiveDetail] = useState<ContractDetailBundle | null>(null);
+  const [canvasVisible, setCanvasVisible] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [canvasWidth, setCanvasWidth] = useState(580);
   const [resizing, setResizing] = useState(false);
@@ -77,14 +200,33 @@ export function EchoWorkbench() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [closeGateOpen, setCloseGateOpen] = useState(false);
   const [closeAfterGate, setCloseAfterGate] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
 
+  // Toast with smooth fade in/out
+  const [toastMsg, setToastMsg] = useState("");
+  const [toastShow, setToastShow] = useState(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Chat scroll & jump-to-bottom button
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const [showJumpBtn, setShowJumpBtn] = useState(false);
 
   const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+    setToastMsg(msg);
+    setToastShow(true);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastShow(false), 3000);
   }, []);
+
+  // Trigger slide-in animation when activeDetail changes from null -> non-null
+  useEffect(() => {
+    if (activeDetail) {
+      const raf = requestAnimationFrame(() => setCanvasVisible(true));
+      return () => cancelAnimationFrame(raf);
+    } else {
+      setCanvasVisible(false);
+    }
+  }, [activeDetail]);
 
   const fetchBootstrap = useCallback(async () => {
     const res = await fetch("/api/bootstrap");
@@ -94,6 +236,7 @@ export function EchoWorkbench() {
     setConversations(data.conversations || []);
     setKbs(data.kbs || []);
     setPlaybookRules(data.playbookRules || []);
+    setQaEntries(data.qaEntries || []);
     setSavedTurns(data.savedTurns || []);
     if (data.preferences) setPreferences(data.preferences);
     if (data.engineMode) setEngineMode(data.engineMode);
@@ -108,23 +251,26 @@ export function EchoWorkbench() {
     setConflict(null);
   }, []);
 
-  const loadConversation = useCallback(async (convId: string) => {
-    const res = await fetch(`/api/conversations/${convId}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    setActiveConvId(convId);
-    setMessages(data.messages || []);
-    setView("chat");
-    if (data.conversation?.contractId) {
-      await loadContractDetail(data.conversation.contractId);
-    }
-  }, [loadContractDetail]);
+  const loadConversation = useCallback(
+    async (convId: string) => {
+      const res = await fetch(`/api/conversations/${convId}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setActiveConvId(convId);
+      setMessages(data.messages || []);
+      setView("chat");
+      if (data.conversation?.contractId) {
+        await loadContractDetail(data.conversation.contractId);
+      }
+    },
+    [loadContractDetail]
+  );
 
   useEffect(() => {
     fetchBootstrap().finally(() => setLoading(false));
   }, [fetchBootstrap]);
 
-  // Global keyboard shortcuts (Ctrl+N, Ctrl+K, Esc)
+  // Global keyboard shortcuts (Ctrl/Cmd+N, Ctrl/Cmd+K, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -135,6 +281,7 @@ export function EchoWorkbench() {
         setView("home");
         setActiveConvId(null);
         setMessages([]);
+        setCanvasExpanded(false);
       } else if (e.key === "Escape") {
         setSearchOpen(false);
         setSettingsOpen(false);
@@ -167,22 +314,24 @@ export function EchoWorkbench() {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length]);
 
-  const greetingText = useMemo(() => {
-    const h = new Date().getHours();
-    const prefix = h < 12 ? "早上好" : h < 18 ? "下午好" : "晚上好";
-    return `${prefix}，${preferences.name}`;
-  }, [preferences.name]);
+  const handleChatScroll = () => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJumpBtn(distFromBottom > 120);
+  };
 
   const pendingHighInActive = useMemo(
     () => (activeDetail?.findings || []).filter((f) => f.riskLevel === "high" && f.status === "pending").length,
     [activeDetail]
   );
 
+  const savedAnswerSet = useMemo(() => new Set(savedTurns.map((s) => s.answer)), [savedTurns]);
+
   const openContractInPlace = async (contractId: string, switchToChat = false) => {
     await loadContractDetail(contractId);
     setContractPickerOpen(false);
     if (switchToChat) {
-      // Find existing conversation bound to this contract or create one
       const existing = conversations.find((c) => c.contractId === contractId);
       if (existing) {
         await loadConversation(existing.id);
@@ -299,7 +448,9 @@ export function EchoWorkbench() {
       }
       await loadContractDetail(activeDetail.contract.id);
       await fetchBootstrap();
-      const highCnt = (data.currentFindings || []).filter((f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending").length;
+      const highCnt = (data.currentFindings || []).filter(
+        (f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending"
+      ).length;
       showToast(`Playbook 审查完成：检出 ${highCnt} 项待处置高风险`);
     } finally {
       setBusyReview(false);
@@ -424,9 +575,12 @@ export function EchoWorkbench() {
     setCloseGateOpen(false);
     await fetchBootstrap();
     if (closeAfterGate) {
-      setActiveDetail(null);
-      setCanvasExpanded(false);
-      setCloseAfterGate(false);
+      setCanvasVisible(false);
+      setTimeout(() => {
+        setActiveDetail(null);
+        setCanvasExpanded(false);
+        setCloseAfterGate(false);
+      }, 240);
     } else {
       await loadContractDetail(activeDetail.contract.id);
     }
@@ -444,8 +598,11 @@ export function EchoWorkbench() {
       setCloseAfterGate(true);
       setCloseGateOpen(true);
     } else {
-      setActiveDetail(null);
-      setCanvasExpanded(false);
+      setCanvasVisible(false);
+      setTimeout(() => {
+        setActiveDetail(null);
+        setCanvasExpanded(false);
+      }, 240);
     }
   };
 
@@ -484,18 +641,18 @@ export function EchoWorkbench() {
   const renderContractPickerPopover = () =>
     contractPickerOpen && (
       <div
-        className="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-[#e5e8ec] py-1.5 z-40"
-        style={{ boxShadow: "var(--shadow-lg)" }}
+        className="animate-pop absolute right-0 mt-1.5 w-[284px] rounded-[16px] bg-white border border-[#e5e8ec] p-1 z-40"
+        style={{ boxShadow: "var(--shadow-pop)" }}
       >
-        <div className="px-3 py-1.5 text-[11.5px] font-medium text-[#9ca3af] flex items-center justify-between">
-          <span>本地合同（原地展开画布）</span>
+        <div className="px-2.5 py-2 text-[11.5px] font-medium text-[#9ca3af] flex items-center justify-between">
+          <span>本地合同</span>
           <button
             type="button"
             onClick={() => {
               setContractPickerOpen(false);
               setUploadOpen(true);
             }}
-            className="text-[#007d51] hover:underline cursor-pointer"
+            className="text-[#007d51] hover:underline cursor-pointer font-medium"
           >
             + 上传新合同
           </button>
@@ -506,13 +663,15 @@ export function EchoWorkbench() {
               key={c.id}
               type="button"
               onClick={() => openContractInPlace(c.id, false)}
-              className="w-full px-3 py-2 text-left hover:bg-[#f3f9f6] flex items-center justify-between gap-2 cursor-pointer"
+              className="w-full p-2.5 rounded-[10px] text-left hover:bg-[#ebeff2] flex items-start justify-between gap-2 transition-colors cursor-pointer"
             >
               <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-[#131a22] truncate">{c.title}</div>
-                <div className="text-[11px] text-[#6b7280] truncate">{c.counterparty || c.kbTitle}</div>
+                <span className="block text-[13.5px] font-medium text-[#131a22] truncate">{c.title}</span>
+                <span className="block text-[12px] text-[#4e565f] truncate mt-0.5">
+                  {c.counterparty || c.kbTitle}
+                </span>
               </div>
-              <span className="text-[11px] px-1.5 py-0.5 rounded bg-[#e8f5ef] text-[#007d51] shrink-0">
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-[#f3f9f6] text-[#007d51] shrink-0 mt-0.5">
                 {c.currentVersionLabel}
               </span>
             </button>
@@ -524,13 +683,15 @@ export function EchoWorkbench() {
   if (loading) {
     return (
       <div className="h-dvh flex items-center justify-center bg-white text-[#4e565f] text-[14px]">
-        正在加载 EchoAI 企业法务工作台...
+        正在加载 EchoAI 工作台...
       </div>
     );
   }
 
+  const showCanvas = Boolean(activeDetail && (view === "home" || view === "chat" || canvasExpanded));
+
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white">
+    <div className={`h-dvh w-screen max-w-full flex overflow-hidden bg-white ${resizing ? "select-none cursor-col-resize" : ""}`}>
       {/* Left Sidebar */}
       <Sidebar
         collapsed={sidebarCollapsed}
@@ -560,7 +721,7 @@ export function EchoWorkbench() {
 
       {/* Main Content Area (hidden when canvas is expanded) */}
       {!canvasExpanded && (
-        <main className="flex-1 min-w-[340px] flex flex-col relative overflow-hidden bg-white">
+        <main className="flex-1 min-w-0 flex flex-col relative overflow-hidden bg-white">
           {view === "ledger" && (
             <ContractLedgerView
               contracts={contracts}
@@ -573,6 +734,7 @@ export function EchoWorkbench() {
             <KnowledgeBaseView
               kbs={kbs}
               playbookRules={playbookRules}
+              qaEntries={qaEntries}
               onRefreshBootstrap={fetchBootstrap}
               onNotify={showToast}
             />
@@ -581,6 +743,34 @@ export function EchoWorkbench() {
           {view === "saved" && (
             <SavedTurnsView
               savedTurns={savedTurns}
+              submittedSourceIds={
+                new Set(
+                  qaEntries
+                    .filter((q) => q.sourceType === "saved_turn" && q.sourceId && q.status !== "rejected")
+                    .map((q) => q.sourceId as string)
+                )
+              }
+              onRecommendToKb={async (turn) => {
+                const res = await fetch("/api/kb/qa", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    kbId: kbs[0]?.id || "kb2",
+                    category: "general",
+                    question: turn.question,
+                    answer: turn.answer,
+                    sourceType: "saved_turn",
+                    sourceId: turn.id,
+                  }),
+                });
+                if (res.ok) {
+                  await fetchBootstrap();
+                  showToast("已提交至知识库「待审反哺队列」，等待管理员审核入库");
+                } else {
+                  const err = await res.json();
+                  showToast(err.error || "推荐入库失败");
+                }
+              }}
               onDelete={async (id) => {
                 await fetch(`/api/saved/${id}`, { method: "DELETE" });
                 await fetchBootstrap();
@@ -590,40 +780,45 @@ export function EchoWorkbench() {
             />
           )}
 
-          {/* Home View */}
+          {/* Home Empty State（对齐 ToB.html .empty：左对齐 + 品牌绿呼吸光晕 + 逐字问候 + 变宽胶囊） */}
           {view === "home" && (
-            <div className="flex-1 flex flex-col items-center justify-center relative px-6 overflow-y-auto">
-              <div className="echo-home-glow" />
-
-              {/* Top-Right My Contracts Picker */}
-              <div className="absolute top-4 right-5 z-20">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden relative flex flex-col">
+              {/* Top-Right My Contracts Button (.empty-top-act) */}
+              <div className="absolute top-[14px] right-5 z-25">
                 <div className="relative">
                   <button
                     type="button"
                     onClick={() => setContractPickerOpen((v) => !v)}
-                    className="h-[34px] px-3 rounded-xl bg-white border border-[#e5e8ec] text-[13px] font-medium text-[#131a22] hover:bg-[#f4f6f8] flex items-center gap-1.5 cursor-pointer"
+                    aria-expanded={contractPickerOpen}
+                    className={`h-[34px] px-3 rounded-[10px] border text-[13px] font-medium inline-flex items-center gap-1.5 transition-all duration-[160ms] cursor-pointer ${
+                      contractPickerOpen
+                        ? "border-[#007d51] text-[#007d51] bg-[#f3f9f6]"
+                        : "bg-white border-[#e5e8ec] text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6]"
+                    }`}
                     style={{ boxShadow: "var(--shadow-xs)" }}
+                    title="选择或上传本地合同"
                   >
-                    <FileText className="w-3.5 h-3.5 text-[#007d51]" />
+                    <FileText className="w-[15px] h-[15px] text-[#007d51]" strokeWidth={1.8} />
                     <span>我的合同</span>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#6b7280]" />
+                    <ChevronDown className="w-[13px] h-[13px] text-[#9ca3af]" />
                   </button>
                   {renderContractPickerPopover()}
                 </div>
               </div>
 
-              <div className="w-full max-w-[700px] relative z-10 -mt-6 space-y-6">
-                <div className="text-center space-y-2">
-                  <h1 className="text-[30px] font-bold tracking-tight text-[#131a22]">{greetingText}</h1>
-                  <p className="text-[14.5px] text-[#4e565f]">
-                    查法规判例，或打开合同直接审阅修订。后台自动匹配权威规则与只读知识库。
-                  </p>
-                </div>
+              {/* Optical-centered left-aligned empty container */}
+              <section className="max-w-[720px] w-full m-auto px-5 py-6 relative top-8 isolate text-left">
+                <div className="echo-home-glow" />
 
-                {/* Home Composer */}
-                <div className="echo-composer p-3">
+                <AnimatedGreeting name={preferences.name} />
+                <p className="text-[14px] leading-6 text-[#4e565f] mt-1">
+                  查法规判例，或打开合同直接审阅修订。
+                </p>
+
+                {/* Home Composer (.composer) */}
+                <div className="echo-composer mt-5 pt-[10px] pr-3 pb-[10px] pl-[14px]">
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={composerText}
                     onChange={(e) => setComposerText(e.target.value)}
                     onKeyDown={(e) => {
@@ -632,61 +827,83 @@ export function EchoWorkbench() {
                         sendMessage();
                       }
                     }}
-                    placeholder="输入法务问题，或下达合同修订指令（无需手动选模型或知识库）..."
-                    className="w-full resize-none bg-transparent text-[14px] text-[#131a22] focus:outline-none px-1"
+                    placeholder="输入法律问题，或拖入合同、文档开始分析…"
+                    aria-label="输入法律问题，或拖入合同、文档开始分析"
+                    className="w-full border-0 outline-none bg-transparent resize-none text-[14px] leading-[1.7] text-[#131a22] placeholder:text-[#4e565f] min-h-[32px] max-h-[200px] p-2"
                   />
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setUploadOpen(true)}
-                      className="h-8 px-2.5 rounded-lg text-[12.5px] text-[#4e565f] hover:bg-[#f4f6f8] flex items-center gap-1 cursor-pointer"
-                      title="上传本地合同 (.docx / .pdf / .txt)"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>上传本地合同</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={busyAi || !composerText.trim()}
-                      onClick={() => sendMessage()}
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer"
-                      style={{ background: "var(--primary)", boxShadow: "var(--shadow-brand)" }}
-                      aria-label="发送"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="flex items-center justify-between gap-2 mt-2 pr-1 pb-1">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setUploadOpen(true)}
+                        className="w-[29px] h-[29px] rounded-full bg-[#f4f6f8] border border-[#e5e8ec] text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] inline-flex items-center justify-center transition cursor-pointer"
+                        title="上传本地合同开始修订"
+                        aria-label="上传本地合同开始修订"
+                      >
+                        <Plus className="w-[16px] h-[16px]" strokeWidth={2} />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => showToast("语音输入需在浏览器授权麦克风")}
+                        className="w-[29px] h-[29px] rounded-full text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
+                        title="语音输入"
+                        aria-label="语音输入"
+                      >
+                        <Mic className="w-[16px] h-[16px]" strokeWidth={1.8} />
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busyAi || !composerText.trim()}
+                        onClick={() => sendMessage()}
+                        className="w-8 h-8 rounded-full inline-flex items-center justify-center transition-all duration-[160ms] cursor-pointer active:scale-[0.96] disabled:bg-[#e8ebef] disabled:text-[#9ca3af] disabled:shadow-none disabled:cursor-default"
+                        style={
+                          !busyAi && composerText.trim()
+                            ? {
+                                background: "var(--primary)",
+                                color: "var(--primary-foreground)",
+                                boxShadow: "var(--shadow-brand)",
+                              }
+                            : undefined
+                        }
+                        title="发送"
+                        aria-label="发送"
+                      >
+                        <ArrowUp className="w-[17px] h-[17px]" strokeWidth={2} />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                {/* 3 Action Capsules (.qchip) */}
-                <div className="space-y-2">
+                {/* 3 Quick Chips (.quick-chips / .qchip：竖排变宽胶囊 + hover 位移) */}
+                <div className="flex flex-col items-start gap-[10px] mt-5" aria-label="快速开始">
                   <button
                     type="button"
                     onClick={() => openContractInPlace("cr1", true)}
-                    className="w-full h-10 px-4 rounded-full bg-white border border-[#e5e8ec] hover:border-[#007d51]/40 hover:bg-[#f3f9f6]/60 flex items-center justify-between text-[13px] text-[#131a22] transition cursor-pointer"
+                    className="qchip"
                   >
-                    <span>审查《SaaS 云协同平台服务协议》：检查第 14 条争议解决与责任上限红线</span>
-                    <ArrowUpRight className="w-4 h-4 text-[#007d51]" />
+                    <span>查看《SaaS 云协同平台服务协议》多版本修订并处理争议管辖</span>
+                    <ArrowUpRight className="arw w-4 h-4 shrink-0" strokeWidth={1.7} />
                   </button>
                   <button
                     type="button"
                     onClick={() => openContractInPlace("cr2", true)}
-                    className="w-full h-10 px-4 rounded-full bg-white border border-[#e5e8ec] hover:border-[#007d51]/40 hover:bg-[#f3f9f6]/60 flex items-center justify-between text-[13px] text-[#131a22] transition cursor-pointer"
+                    className="qchip"
                   >
-                    <span>审查《跨境数据分析处理协议（DPA）》：核查 SCC 跨境路径与 24h 通知红线</span>
-                    <ArrowUpRight className="w-4 h-4 text-[#007d51]" />
+                    <span>核查《跨境 DPA》的 2 条合规红线并生成修订稿</span>
+                    <ArrowUpRight className="arw w-4 h-4 shrink-0" strokeWidth={1.7} />
                   </button>
                   <button
                     type="button"
-                    onClick={() => sendMessage("竞业限制经济补偿金的标准和支付方式有什么红线要求？")}
-                    className="w-full h-10 px-4 rounded-full bg-white border border-[#e5e8ec] hover:border-[#007d51]/40 hover:bg-[#f3f9f6]/60 flex items-center justify-between text-[13px] text-[#131a22] transition cursor-pointer"
+                    onClick={() => sendMessage("最近 30 天，劳动争议领域有哪些值得关注的新判例？")}
+                    className="qchip"
                   >
-                    <span>查询知识库：竞业限制经济补偿金的标准和按月支付红线要求</span>
-                    <ArrowUpRight className="w-4 h-4 text-[#007d51]" />
+                    <span>最近 30 天，劳动争议有哪些新判例</span>
+                    <ArrowUpRight className="arw w-4 h-4 shrink-0" strokeWidth={1.7} />
                   </button>
                 </div>
-              </div>
+              </section>
             </div>
           )}
 
@@ -694,38 +911,62 @@ export function EchoWorkbench() {
           {view === "chat" && (
             <>
               <header
-                className="h-[52px] px-5 border-b flex items-center justify-between gap-2 shrink-0 bg-white"
+                className="h-[52px] pl-4 pr-3 border-b flex items-center justify-between gap-3 shrink-0 bg-white"
                 style={{ borderColor: "var(--border)" }}
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <h2 className="text-[14.5px] font-semibold text-[#131a22] truncate">
-                    {conversations.find((c) => c.id === activeConvId)?.title || "法务对话"}
-                  </h2>
+                  <span className="text-[14px] font-semibold text-[#131a22] truncate">
+                    {conversations.find((c) => c.id === activeConvId)?.title || "新对话"}
+                  </span>
                   {activeDetail && (
-                    <span className="px-2 py-0.5 rounded-full bg-[#e8f5ef] text-[#007d51] text-[11px] font-medium shrink-0">
+                    <span className="text-[11px] font-medium px-[7px] py-[1px] rounded-full bg-[#f3f9f6] text-[#007d51] shrink-0">
                       本地合同修订中
                     </span>
                   )}
                 </div>
 
-                <div className="relative shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setContractPickerOpen((v) => !v)}
+                      aria-pressed={Boolean(activeDetail)}
+                      className={`h-[30px] px-2.5 rounded-[6px] border text-[12.5px] font-medium inline-flex items-center gap-[5px] transition cursor-pointer ${
+                        activeDetail
+                          ? "bg-[#f3f9f6] border-[#007d51] text-[#007d51]"
+                          : "bg-white border-[#e5e8ec] text-[#4e565f] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6]"
+                      }`}
+                      title="打开或切换右侧合同画布"
+                    >
+                      <FileText className="w-[14px] h-[14px]" strokeWidth={1.8} />
+                      <span>我的合同</span>
+                    </button>
+                    {renderContractPickerPopover()}
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setContractPickerOpen((v) => !v)}
-                    className="h-8 px-2.5 rounded-lg border border-[#e5e8ec] text-[12.5px] font-medium text-[#131a22] hover:bg-[#f4f6f8] flex items-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(window.location.href);
+                      showToast("分享链接已复制");
+                    }}
+                    className="w-9 h-9 rounded-[10px] text-[#131a22]/70 hover:bg-[#ebeff2] hover:text-[#131a22] active:scale-[0.96] inline-flex items-center justify-center transition cursor-pointer"
+                    title="分享"
+                    aria-label="分享"
                   >
-                    <FileText className="w-3.5 h-3.5 text-[#007d51]" />
-                    <span>我的合同</span>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#6b7280]" />
+                    <Share className="w-[17px] h-[17px]" strokeWidth={1.6} />
                   </button>
-                  {renderContractPickerPopover()}
                 </div>
               </header>
 
-              <div className="flex-1 overflow-y-auto px-6 py-5">
-                <div className="max-w-[740px] mx-auto space-y-5">
+              <div
+                ref={chatScrollRef}
+                onScroll={handleChatScroll}
+                className="flex-1 overflow-y-auto overscroll-contain relative"
+              >
+                <div className="max-w-[760px] mx-auto px-6 pt-6 pb-8">
                   {messages.length === 0 && activeDetail && (
-                    <div className="p-4 rounded-2xl bg-[#f3f9f6] border border-[#d2ecdd] text-[13px] text-[#006642] space-y-1.5">
+                    <div className="p-4 rounded-[14px] bg-[#f3f9f6] border border-[#d2ecdd] text-[13px] text-[#006642] space-y-1.5 mb-6">
                       <div className="font-semibold">已关联本地合同《{activeDetail.contract.title}》</div>
                       <p>
                         你可以直接发送修改指令（例如：<code>把第 14 条争议解决改成向甲方住所地法院起诉</code>），或点击右侧画布顶部的「Playbook 审查」执行全量红线扫描。
@@ -735,42 +976,32 @@ export function EchoWorkbench() {
 
                   {messages.map((msg, idx) =>
                     msg.role === "user" ? (
-                      <div key={msg.id} className="flex justify-end">
+                      <div key={msg.id} className="flex justify-end mb-6">
                         <div
-                          className="max-w-[78%] px-4 py-2.5 rounded-2xl text-white text-[13.5px] whitespace-pre-wrap"
-                          style={{ background: "var(--primary)" }}
+                          className="max-w-[min(74%,480px)] px-[14px] py-2 rounded-[12px] text-[14px] leading-[1.75] whitespace-pre-wrap"
+                          style={{
+                            background: "var(--primary)",
+                            color: "var(--primary-foreground)",
+                            boxShadow: "var(--shadow-xs)",
+                          }}
                         >
                           {msg.content}
                         </div>
                       </div>
                     ) : (
-                      <div key={msg.id} className="space-y-2">
-                        {/* Collapsible Agent Trace */}
+                      <div key={msg.id} className="echo-msg-ai mb-6">
+                        {/* Collapsible Agent Trace Row */}
                         {msg.steps && msg.steps.length > 0 && (
-                          <details className="rounded-xl border border-[#e5e8ec] bg-[#fafbfc] px-3 py-2 text-[12px]">
-                            <summary className="cursor-pointer flex items-center justify-between text-[#4e565f] list-none">
-                              <span className="flex items-center gap-1.5 font-medium text-[#131a22]">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-[#007d51]" />
-                                <span>
-                                  Agent 自动路由 · 已完成 {msg.steps.length} 步
-                                  {msg.durationSec ? ` · ${msg.durationSec.toFixed(1)}s` : ""}
-                                </span>
-                              </span>
-                              <span className="text-[11px] text-[#6b7280]">
-                                {msg.engineMode === "live_llm" ? "真实模型" : "离线演示引擎"}
-                              </span>
-                            </summary>
-                            <ul className="mt-2 pl-5 list-disc space-y-1 text-[#4e565f]">
-                              {msg.steps.map((s, si) => (
-                                <li key={si}>{s}</li>
-                              ))}
-                            </ul>
-                          </details>
+                          <AgentTraceRow
+                            steps={msg.steps}
+                            durationSec={msg.durationSec}
+                            engineMode={msg.engineMode}
+                          />
                         )}
 
                         {/* Warnings (entity guard / grounding) */}
                         {msg.warnings && msg.warnings.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[12px] flex items-start gap-2">
+                          <div className="p-2.5 mb-2 rounded-[10px] bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[12px] flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                             <div className="space-y-0.5">
                               {msg.warnings.map((w, wi) => (
@@ -780,17 +1011,17 @@ export function EchoWorkbench() {
                           </div>
                         )}
 
-                        <div className="text-[13.5px] text-[#131a22] whitespace-pre-wrap leading-relaxed">
+                        <div className="text-[14px] leading-[1.75] text-[#131a22] whitespace-pre-wrap">
                           {msg.content}
                         </div>
 
                         {/* Citations */}
                         {msg.citations && msg.citations.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
+                          <div className="flex flex-wrap gap-1.5 pt-2">
                             {msg.citations.map((cit, ci) => (
                               <span
                                 key={ci}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f3f9f6] border border-[#d2ecdd] text-[11px] text-[#006642]"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[#f3f9f6] border border-[#d2ecdd] text-[11.5px] text-[#006642]"
                               >
                                 <Sparkles className="w-3 h-3" />
                                 <span>{cit.title}</span>
@@ -799,26 +1030,37 @@ export function EchoWorkbench() {
                           </div>
                         )}
 
-                        {/* Actions */}
-                        <div className="flex items-center gap-2 pt-0.5 text-[#9ca3af]">
+                        {/* Hover Actions (.echo-acts) */}
+                        <div className="echo-acts">
                           <button
                             type="button"
                             onClick={() => {
                               navigator.clipboard?.writeText(msg.content);
                               showToast("已复制回复");
                             }}
-                            className="p-1 rounded hover:bg-[#f4f6f8] hover:text-[#4e565f] cursor-pointer"
+                            className="w-8 h-8 rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
                             title="复制"
+                            aria-label="复制"
                           >
-                            <Copy className="w-3.5 h-3.5" />
+                            <Copy className="w-[15px] h-[15px]" strokeWidth={1.8} />
                           </button>
                           <button
                             type="button"
                             onClick={() => handleBookmarkTurn(idx)}
-                            className="p-1 rounded hover:bg-[#f4f6f8] hover:text-[#007d51] cursor-pointer"
-                            title="收藏到已保存"
+                            aria-pressed={savedAnswerSet.has(msg.content)}
+                            className={`w-8 h-8 rounded-[6px] inline-flex items-center justify-center transition cursor-pointer group ${
+                              savedAnswerSet.has(msg.content)
+                                ? "text-[#007d51] hover:bg-[#f3f9f6]"
+                                : "text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22]"
+                            }`}
+                            title={savedAnswerSet.has(msg.content) ? "已收藏" : "收藏到已保存"}
+                            aria-label="收藏到已保存"
                           >
-                            <Bookmark className="w-3.5 h-3.5" />
+                            <Bookmark
+                              className="w-[15px] h-[15px] transition-transform duration-[160ms] group-hover:-translate-y-[1px]"
+                              strokeWidth={1.8}
+                              fill={savedAnswerSet.has(msg.content) ? "currentColor" : "none"}
+                            />
                           </button>
                         </div>
                       </div>
@@ -826,26 +1068,34 @@ export function EchoWorkbench() {
                   )}
 
                   {busyAi && (
-                    <div className="text-[12.5px] text-[#007d51] flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 animate-pulse" />
-                      <span>EchoAI 正在自动路由知识库与 Playbook 规则...</span>
+                    <div className="text-[13.5px] text-[#4e565f] flex items-center gap-1 mb-4">
+                      <span>EchoAI 正在检索知识库与 Playbook 规则</span>
+                      <span className="echo-caret" aria-hidden="true" />
                     </div>
                   )}
                   <div ref={threadEndRef} />
                 </div>
               </div>
 
-              {/* Bottom Chat Composer */}
-              <div className="px-6 pb-4 pt-2 bg-white shrink-0">
-                <div className="max-w-[740px] mx-auto echo-composer p-2.5 flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setUploadOpen(true)}
-                    className="w-8 h-8 rounded-lg hover:bg-[#f4f6f8] flex items-center justify-center text-[#4e565f] shrink-0 cursor-pointer"
-                    title="上传本地合同"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
+              {/* 回到最新浮动按钮 (.echo-jump) */}
+              <button
+                type="button"
+                onClick={() => threadEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                className={`echo-jump ${showJumpBtn ? "show" : ""}`}
+                title="回到最新"
+                aria-label="回到最新"
+              >
+                <ArrowDown className="w-[15px] h-[15px]" strokeWidth={2} />
+              </button>
+
+              {/* Bottom Chat Composer (.composer-wrap) */}
+              <div
+                className="px-6 pt-3 pb-5 shrink-0"
+                style={{
+                  background: "linear-gradient(180deg, rgba(255,255,255,0) 0%, #ffffff 26%)",
+                }}
+              >
+                <div className="max-w-[760px] mx-auto echo-composer pt-[10px] pr-3 pb-[10px] pl-[14px]">
                   <textarea
                     rows={1}
                     value={composerText}
@@ -858,21 +1108,52 @@ export function EchoWorkbench() {
                     }}
                     placeholder={
                       activeDetail
-                        ? "向 AI 下达修订指令（如：把第 14 条争议解决改成向甲方住所地法院起诉）..."
-                        : "继续提问..."
+                        ? "向 EchoAI 下达修订指令（如：把第 14 条争议解决改成向甲方住所地法院起诉）…"
+                        : "输入法律问题，或拖入合同、文档开始分析…"
                     }
-                    className="flex-1 resize-none bg-transparent text-[13.5px] py-1.5 focus:outline-none max-h-32"
+                    className="w-full border-0 outline-none bg-transparent resize-none text-[14px] leading-[1.7] text-[#131a22] placeholder:text-[#4e565f] min-h-[32px] max-h-[160px] p-1.5"
                   />
-                  <button
-                    type="button"
-                    disabled={busyAi || !composerText.trim()}
-                    onClick={() => sendMessage()}
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 shrink-0 cursor-pointer"
-                    style={{ background: "var(--primary)", boxShadow: "var(--shadow-brand)" }}
-                    aria-label="发送"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center justify-between gap-2 mt-1.5 pr-1 pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setUploadOpen(true)}
+                      className="w-[29px] h-[29px] rounded-full bg-[#f4f6f8] border border-[#e5e8ec] text-[#131a22] hover:border-[#007d51] hover:text-[#007d51] hover:bg-[#f3f9f6] inline-flex items-center justify-center transition cursor-pointer"
+                      title="上传本地合同"
+                      aria-label="上传本地合同"
+                    >
+                      <Plus className="w-[16px] h-[16px]" strokeWidth={2} />
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => showToast("语音输入需在浏览器授权麦克风")}
+                        className="w-[29px] h-[29px] rounded-full text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
+                        title="语音输入"
+                        aria-label="语音输入"
+                      >
+                        <Mic className="w-[16px] h-[16px]" strokeWidth={1.8} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAi || !composerText.trim()}
+                        onClick={() => sendMessage()}
+                        className="w-8 h-8 rounded-full inline-flex items-center justify-center transition-all duration-[160ms] cursor-pointer active:scale-[0.96] disabled:bg-[#e8ebef] disabled:text-[#9ca3af] disabled:shadow-none disabled:cursor-default"
+                        style={
+                          !busyAi && composerText.trim()
+                            ? {
+                                background: "var(--primary)",
+                                color: "var(--primary-foreground)",
+                                boxShadow: "var(--shadow-brand)",
+                              }
+                            : undefined
+                        }
+                        aria-label="发送"
+                      >
+                        <ArrowUp className="w-[17px] h-[17px]" strokeWidth={2} />
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </>
@@ -881,50 +1162,58 @@ export function EchoWorkbench() {
       )}
 
       {/* Resizable Divider */}
-      {activeDetail && !canvasExpanded && (
+      {showCanvas && !canvasExpanded && (
         <div
           onMouseDown={() => setResizing(true)}
           onDoubleClick={() => setCanvasWidth(580)}
           className={`cv-resizer ${resizing ? "is-dragging" : ""}`}
-          title="拖拽调整会话与合同宽度（双击还原）"
+          title="拖拽调节会话与合同窗口宽度（双击恢复默认）"
         />
       )}
 
-      {/* Right Live DOCX Canvas */}
-      {activeDetail && (
+      {/* Right Live DOCX Canvas with smooth slide-in transition */}
+      {showCanvas && activeDetail && (
         <div
-          className="h-full shrink-0"
-          style={canvasExpanded ? { flex: 1, minWidth: 0 } : { width: canvasWidth }}
+          className={`echo-canvas-shell h-full ${canvasVisible ? "is-open" : ""} ${
+            canvasExpanded ? "is-expanded" : ""
+          } ${resizing ? "is-resizing" : ""}`}
+          style={
+            canvasExpanded
+              ? { flex: 1, minWidth: 0 }
+              : { width: canvasVisible ? `min(${canvasWidth}px, 50vw)` : 0 }
+          }
         >
-          <ContractCanvas
-            detail={activeDetail}
-            expanded={canvasExpanded}
-            onToggleExpand={() => setCanvasExpanded((v) => !v)}
-            onRequestClose={handleRequestCloseCanvas}
-            onRequestFinalize={() => {
-              setCloseAfterGate(false);
-              setCloseGateOpen(true);
-            }}
-            onSelectVersion={(vid) => loadContractDetail(activeDetail.contract.id, vid)}
-            onRunPlaybookReview={handleRunPlaybookReview}
-            onSaveManualEdits={handleSaveManualEdits}
-            onInsertClause={handleInsertClause}
-            onExport={handleExport}
-            onDecideFinding={handleDecideFinding}
-            onSendFloatingAi={(t) => sendMessage(t, true)}
-            floatingReply={floatingReply}
-            onClearFloatingReply={() => setFloatingReply(null)}
-            onRestoreToSplit={() => {
-              setCanvasExpanded(false);
-              setView("chat");
-            }}
-            busyAi={busyAi}
-            busyReview={busyReview}
-            preferences={preferences}
-            conflict={conflict}
-            onResolveConflict={handleResolveConflict}
-            lastPulsedClauseUid={lastPulsedUid}
-          />
+          <div className="echo-canvas-inner">
+            <ContractCanvas
+              detail={activeDetail}
+              expanded={canvasExpanded}
+              onToggleExpand={() => setCanvasExpanded((v) => !v)}
+              onRequestClose={handleRequestCloseCanvas}
+              onRequestFinalize={() => {
+                setCloseAfterGate(false);
+                setCloseGateOpen(true);
+              }}
+              onSelectVersion={(vid) => loadContractDetail(activeDetail.contract.id, vid)}
+              onRunPlaybookReview={handleRunPlaybookReview}
+              onSaveManualEdits={handleSaveManualEdits}
+              onInsertClause={handleInsertClause}
+              onExport={handleExport}
+              onDecideFinding={handleDecideFinding}
+              onSendFloatingAi={(t) => sendMessage(t, true)}
+              floatingReply={floatingReply}
+              onClearFloatingReply={() => setFloatingReply(null)}
+              onRestoreToSplit={() => {
+                setCanvasExpanded(false);
+                setView("chat");
+              }}
+              busyAi={busyAi}
+              busyReview={busyReview}
+              preferences={preferences}
+              conflict={conflict}
+              onResolveConflict={handleResolveConflict}
+              lastPulsedClauseUid={lastPulsedUid}
+            />
+          </div>
         </div>
       )}
 
@@ -967,15 +1256,10 @@ export function EchoWorkbench() {
         onSelectContract={(id) => openContractInPlace(id, true)}
       />
 
-      {/* Toast */}
-      {toast && (
-        <div
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#131a22] text-white text-[12.5px] font-medium"
-          style={{ boxShadow: "var(--shadow-lg)" }}
-        >
-          {toast}
-        </div>
-      )}
+      {/* Toast (.echo-toast) */}
+      <div className={`echo-toast ${toastShow ? "show" : ""}`} role="status" aria-live="polite">
+        {toastMsg}
+      </div>
     </div>
   );
 }
