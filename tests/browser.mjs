@@ -1,0 +1,202 @@
+// Run after npm run build. Starts a disposable production instance, never the user's database.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chromium } from "playwright-core";
+
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", "0", "-H", "127.0.0.1"], {
+  env: { ...process.env, ECHOAI_DB_PATH: ":memory:", ECHOAI_SETUP_CODE: "browser-only", DEEPSEEK_API_KEY: " " },
+  stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
+});
+let browser;
+try {
+  let url;
+  for await (const chunk of server.stdout.iterator({ destroyOnReturn: false })) {
+    url ??= String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    if (String(chunk).includes("Ready")) break;
+  }
+  assert.ok(url, "生产服务未启动");
+  browser = await chromium.launch(process.env.BROWSER_PATH
+    ? { executablePath: process.env.BROWSER_PATH }
+    : { channel: "msedge" });
+  const page = await browser.newPage({ viewport: { width: 1512, height: 960 } });
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", e => console.error(e.message));
+  page.on("response", res => { if (res.status() >= 400 && !res.url().endsWith("/revise")) console.error(res.url(), res.status()); });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const button = name => page.getByRole("button", { name, exact: true });
+  const text = s => page.getByText(s, { exact: true });
+  await page.goto(url);
+  assert.ok(new URL(page.url()).pathname === "/about", "未登录访问首页应先进入 /about");
+  await page.getByRole("link", { name: "进入登录", exact: true }).click();
+  await page.getByLabel("企业名称").fill("测试企业");
+  await page.getByLabel("初始化码").fill("browser-only");
+  await page.getByLabel("姓名", { exact: true }).fill("Olivia");
+  await page.getByLabel("邮箱或账号").fill("admin");
+  await page.getByLabel("密码", { exact: true }).fill("browser-test-only");
+  await button("创建并进入工作台").click();
+  await page.getByRole("button", { name: /打开账户与设置/ }).click();
+  await button("账号与权限").click();
+  await button("生成邀请码").click();
+  const invitation = await page.getByText(/一次性邀请码/).innerText();
+  const member = await browser.newPage();
+  member.setDefaultTimeout(15000);
+  await member.goto(url + "/login");
+  await member.getByRole("button", { name: "使用邀请码加入" }).click();
+  await member.getByLabel("企业邀请码").fill(invitation.trim().split(" ").at(-1));
+  await member.getByLabel("姓名", { exact: true }).fill("测试成员");
+  await member.getByLabel("邮箱或账号").fill("staff");
+  await member.getByLabel("密码", { exact: true }).fill("staff-browser-test");
+  await member.getByRole("button", { name: "注册并加入" }).click();
+  const profile = member.getByRole("button", { name: /测试成员.*打开账户与设置/ });
+  await profile.click();
+  member.on("dialog", dialog => dialog.accept());
+  await member.getByRole("button", { name: "退出登录" }).click();
+  await member.getByLabel("邮箱或账号").fill("staff");
+  await member.getByLabel("密码", { exact: true }).fill("staff-browser-test");
+  await member.getByRole("button", { name: "登录工作台" }).click();
+  await profile.waitFor();
+  const privateData = await (await member.request.get(url + "/api/bootstrap")).json();
+  assert.deepEqual(privateData.contracts, []);
+  assert.deepEqual(privateData.conversations, []);
+  await member.close();
+  console.log("PASS 首次初始化、邀请码注册、退出、重新登录及成员数据隔离");
+  await button("取消").click();
+  const guest = await browser.newPage();
+  guest.setDefaultTimeout(12000);
+  await guest.goto(url + "/login");
+  const tabTitle = await guest.title();
+  const tabIcon = await guest.locator('link[rel="icon"]').getAttribute("href");
+  assert.ok(tabIcon?.startsWith("/icon.svg"));
+  assert.ok((await guest.request.get(new URL(tabIcon, url).href)).ok());
+  assert.equal(await guest.locator('link[href*="fonts.googleapis.com"]').count(), 0);
+  await guest.getByRole("button", { name: "体验 EchoAI" }).click();
+  await guest.getByRole("button", { name: /体验用户.*打开账户与设置/ }).click();
+  assert.equal(await guest.title(), tabTitle);
+  assert.equal(await guest.locator('link[rel="icon"]').getAttribute("href"), tabIcon);
+  guest.on("dialog", dialog => dialog.accept());
+  await guest.getByRole("button", { name: "退出登录" }).click();
+  await guest.getByRole("button", { name: "登录工作台" }).waitFor();
+  await guest.close();
+  console.log("PASS 体验登录及退出");
+  await button("跨境数据合规").click();
+  await text("编辑").click();
+  const editor = page.locator(".tiptap").first();
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("测试");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  const bold = page.getByRole("toolbar", { name: "合同文本格式" }).getByTitle("加粗 (Ctrl+B)");
+  await bold.click();
+  assert.equal(await bold.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Control+Home");
+  await page.locator('button[title="加粗 (Ctrl+B)"][aria-pressed=false]').first().waitFor();
+  await page.reload();
+  await text("已恢复本标签页草稿").waitFor();
+  assert.equal(await editor.locator("strong").last().innerText(), "测试");
+  await page.route("**/revise", route => route.fulfill({ status: 503, json: { error: "模拟保存失败" } }), { times: 1 });
+  await text("保存新版本").click();
+  await text("模拟保存失败").waitFor();
+  assert.match(await editor.innerText(), /测试$/);
+  await text("保存新版本").click();
+  await text("待复审 · 重新审查").waitFor();
+  await page.reload();
+  await text("待复审 · 重新审查").waitFor();
+  assert.equal(await editor.count(), 0);
+  await text("结束修订并确认").click();
+  assert.ok(await button("确认应用并锁定定稿").isDisabled());
+  await button("先执行审查").click();
+  await text("下一风险").waitFor();
+  await text("待复审 · 重新审查").waitFor({ state: "hidden" });
+  await text("下一风险").click();
+  await page.locator("aside [role=status]").first().waitFor();
+  console.log("PASS 编辑、工具栏、草稿恢复、失败重试、复审门禁、风险导航");
+  const split = page.locator(".cv-resizer");
+  const rect = await split.boundingBox();
+  await page.mouse.move(rect.x + 4, 400);
+  await page.mouse.down();
+  await page.mouse.move(rect.x - 110, 400, { steps: 8 });
+  await page.mouse.up();
+  assert.ok((await split.boundingBox()).x < rect.x - 60);
+  await button("竞业限制补偿").click();
+  await text("竞业补偿怎么约定？").waitFor();
+  await page.goBack();
+  await text("下一风险").waitFor();
+  await button("合同分析").click();
+  const drawer = page.getByRole("dialog", { name: "合同分析" });
+  await drawer.getByText("合同总额", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: /缺失条款/ }).click();
+  await drawer.getByText("转委托 · 未找到").waitFor();
+  await drawer.getByRole("button", { name: /条款矛盾/ }).click();
+  await drawer.getByText(/未检出明显矛盾/).waitFor();
+  await drawer.getByRole("button", { name: /缺失条款/ }).click();
+  await drawer.getByRole("button", { name: /数据处理范围与指示/ }).first().click();
+  await drawer.waitFor({ state: "hidden" });
+  await page.locator(".cr-clause.ai-editing").first().waitFor();
+  console.log("PASS 分析摘要、矛盾、缺失清单、证据定位");
+  const high = page.getByText("高风险", { exact: true }).first().locator("../../..");
+  await high.getByRole("button", { name: "忽略风险" }).click();
+  assert.ok(await button("确认忽略").isDisabled());
+  await page.getByLabel("忽略高风险的理由").fill("浏览器回归例外审批");
+  await button("确认忽略").click();
+  await page.getByText(/已忽略.*浏览器回归例外审批/).first().waitFor();
+  console.log("PASS 忽略理由必填与处置留痕");
+  // Hold the real NDJSON response while navigating to another conversation.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/messages", async route => {
+    const response = await route.fetch();
+    await pending;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const q = "测试切换会话时如何确认验收期限？";
+  const input = page.locator("textarea:visible").last();
+  await input.fill(q);
+  const sent = page.waitForRequest("**/messages");
+  await input.press("Enter");
+  await sent;
+  await button("竞业限制补偿").click();
+  await text("竞业补偿怎么约定？").waitFor();
+  assert.equal(await page.locator(".echo-caret").count(), 0);
+  const received = page.waitForResponse("**/messages");
+  release();
+  const response = await received;
+  assert.match(response.headers()["content-type"], /ndjson/);
+  await response.finished();
+  assert.equal(await text(q).count(), 0);
+  await button("跨境数据合规").click();
+  await text(q).first().waitFor();
+  console.log("PASS 流式请求期间切换会话与消息隔离");
+  const created = await page.request.post(url + "/api/contracts", { data: {
+    title: "分期核对", category: "procurement",
+    text: "第一条 总价\n合同总金额100万元。\n第二条 支付\n首付款60万元。\n第三条 结算\n尾款50万元。",
+  } });
+  assert.equal(created.status(), 201);
+  const { contract } = await created.json();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url + "/?view=home&contract=" + contract.id);
+  await button("合同分析").click();
+  await drawer.getByRole("button", { name: /条款矛盾 1/ }).click();
+  await drawer.getByText(/与总额相差 100,000 元/).waitFor();
+  assert.equal(await drawer.getByRole("button", { name: /「/ }).count(), 3);
+  await drawer.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
+  const bounds = await drawer.boundingBox();
+  assert.ok(bounds.width >= 300);
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
+  await button("收起分析").click();
+  await button("返回会话").click();
+  await button("查看合同").click();
+  await button("合同分析").waitFor();
+  console.log("PASS 窄屏分析抽屉、差额核算、三处来源及会话切换");
+  assert.deepEqual(errors, []);
+  console.log("PASS 分栏、切换会话、浏览器历史，无运行时异常");
+} finally {
+  await browser?.close();
+  if (server.exitCode === null) {
+    const done = once(server, "exit");
+    server.kill();
+    await done;
+  }
+}

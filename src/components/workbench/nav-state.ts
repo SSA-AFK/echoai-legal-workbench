@@ -1,7 +1,7 @@
 import type { MainView } from "@/components/layout/Sidebar";
 import type { UserPreferences } from "@/lib/types";
 
-const NAV_STORAGE_KEY = "echoai.workbench.nav";
+const navKey = () => "echoai.workbench.nav." + window.sessionStorage.getItem("echoai.uid");
 const VALID_VIEWS: ReadonlySet<MainView> = new Set(["home", "chat", "ledger", "kb", "saved"]);
 const LEDGER_FILTER_PARAMS = ["queue", "cat", "q"] as const;
 
@@ -57,7 +57,7 @@ export function readInitialNavState(): PersistedNavState {
     return { view: "home", convId: null, contractId: urlContract };
   }
   try {
-    const raw = window.sessionStorage.getItem(NAV_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(navKey());
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedNavState>;
       if (parsed.view && VALID_VIEWS.has(parsed.view)) {
@@ -77,7 +77,7 @@ export function readInitialNavState(): PersistedNavState {
 export function writeNavState(state: PersistedNavState, mode: "push" | "replace"): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(state));
+    window.sessionStorage.setItem(navKey(), JSON.stringify(state));
   } catch {
     // ignore storage errors
   }

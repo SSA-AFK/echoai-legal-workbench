@@ -1,3 +1,5 @@
+import { identity } from "@/lib/auth/context";
+import { accountSchema } from "@/lib/auth/schema";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -114,17 +116,22 @@ export function transaction<T>(db: DatabaseSync, operation: () => T): T {
 }
 
 export function getDb(): DatabaseSync {
+  const active = identity.getStore();
+  if (active) return active.db;
   if (state.echoaiLegalDb) return state.echoaiLegalDb;
   const path = process.env.ECHOAI_DB_PATH || "./data/echoai-legal.db";
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  return state.echoaiLegalDb = openWorkspace(path);
+}
+
+export function openWorkspace(path: string) {
   const db = new DatabaseSync(path);
   try {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
     transaction(db, () => {
-      db.exec(schema);
+      db.exec(schema + accountSchema);
       if (!db.prepare("SELECT id FROM user_preferences WHERE id = 1").get()) seedDb(db);
     });
-    state.echoaiLegalDb = db;
     return db;
   } catch (error) {
     db.close();

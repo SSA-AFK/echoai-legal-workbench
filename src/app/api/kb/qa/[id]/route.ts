@@ -1,3 +1,4 @@
+import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond } from "@/lib/http";
 import { deleteQaEntry, libraryName, qaEntryById, qaPatchInput, writeQaEntry } from "@/lib/domain/knowledge";
@@ -6,7 +7,7 @@ import type { KbQaEntryRecord } from "@/lib/types";
 
 export const runtime = "nodejs";
 
-export function PATCH(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
+function handlePATCH(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const { id } = await context.params;
@@ -35,7 +36,7 @@ export function PATCH(request: Request, context: { params: Promise<{ id: string 
   });
 }
 
-export function DELETE(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
+function handleDELETE(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const { id } = await context.params;
@@ -47,3 +48,7 @@ export function DELETE(request: Request, context: { params: Promise<{ id: string
     });
   });
 }
+
+export const PATCH = protect("account", handlePATCH);
+
+export const DELETE = protect("account", handleDELETE);

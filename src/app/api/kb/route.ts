@@ -1,3 +1,4 @@
+import { protect } from "@/lib/auth/guard";
 import { extname } from "node:path";
 import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, readJson, requireAdmin, respond } from "@/lib/http";
@@ -6,12 +7,12 @@ import { extractDocument } from "@/lib/documents/parser";
 import { searchKnowledge } from "@/lib/ai/retrieval";
 import { audit, id, now } from "@/lib/db/store";
 
-export function GET(request: Request): Response {
+function handleGET(request: Request): Response {
   const query = new URL(request.url).searchParams.get("q");
   return Response.json(query === null ? listKnowledge() : { chunks: searchKnowledge(query) });
 }
 
-export function POST(request: Request): Promise<Response> {
+function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const multipart = request.headers.get("content-type")?.startsWith("multipart/form-data");
@@ -33,3 +34,7 @@ export function POST(request: Request): Promise<Response> {
     });
   });
 }
+
+export const GET = protect("account", handleGET);
+
+export const POST = protect("account", handlePOST);

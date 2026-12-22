@@ -1,4 +1,4 @@
-import { contractById, ensureEditable, findingsFor, versionById } from "@/lib/domain/contracts";
+import { contractById, ensureEditable, updateContract, findingsFor, versionById } from "@/lib/domain/contracts";
 import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { HttpError } from "@/lib/http";
@@ -63,6 +63,7 @@ export function persistReview(review: Awaited<ReturnType<typeof prepareReview>>)
     const finding = {
       ...output, id: prior?.id ?? id(), contractId: contract.id, versionId: review.version.id,
       status: sameFinding ? prior.status : "pending" as const, decidedBy: sameFinding ? prior.decidedBy : null,
+      ignoreReason: sameFinding ? prior.ignoreReason : undefined,
       decidedAt: sameFinding ? prior.decidedAt : null, createdAt: prior?.createdAt ?? now(),
     };
     if (prior) updateStmt.run(finding.riskLevel, finding.status, encode(finding), finding.id);
@@ -74,6 +75,8 @@ export function persistReview(review: Awaited<ReturnType<typeof prepareReview>>)
       deleteStmt.run(prior.id);
     }
   }
+  updateContract({ ...contract, reviewedVersionId:
+    review.category === contract.category && review.stance === contract.stance ? review.version.id : undefined });
   audit(contract.id, "playbook_review", {
     versionId: review.version.id, stance: review.stance, category: review.category,
     engineMode: review.engineMode, findingIds: findings.map(finding => finding.id),

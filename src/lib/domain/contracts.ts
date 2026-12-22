@@ -1,3 +1,5 @@
+import { identity } from "@/lib/auth/context";
+import { allowedContracts } from "@/lib/auth/guard";
 import { z } from "zod";
 import { sanitizeRichHtml } from "@/lib/documents/rich-text";
 import { cachedByDomain, deepFreeze, lruGet, lruSet, prepareCached } from "@/lib/db/cache";
@@ -5,7 +7,8 @@ import { getDb, transaction } from "@/lib/db/client";
 import { diffClauses } from "@/lib/documents/diff";
 import { HttpError, category, nonempty, stance } from "@/lib/http";
 import { locateExcerpt } from "@/lib/ai/llm";
-import { libraries } from "@/lib/db/seed-knowledge";
+import { libraries } from "@/lib/knowledge/libraries";
+import { richBody } from "@/lib/documents/rich-blocks";
 import { audit, encode, id, insertContract, insertFinding, insertVersion, now, preferences, rows } from "@/lib/db/store";
 import type { DatabaseSync } from "node:sqlite";
 import type { AuditEventRecord, ContractClause, ContractRecord, ContractVersionRecord, ReviewFindingRecord } from "@/lib/types";
@@ -143,7 +146,6 @@ export function buildContractSummary(
   contract: ContractRecord,
   version?: ContractVersionRecord,
   findings: ReviewFindingRecord[] = [],
-  hasReviewAudit = false,
 ): ContractRecord {
   const total = findings.length;
   let resolved = 0;
@@ -153,12 +155,9 @@ export function buildContractSummary(
     if (item.status !== "pending") resolved++;
     else if (item.riskLevel === "high") pendingHigh++;
   }
-  const completionPct = contract.submitted
-    ? 100
-    : total > 0
-      ? Math.round((resolved / total) * 100)
-      : 0;
-  const reviewed = Boolean(contract.submitted || total > 0 || hasReviewAudit);
+  const reviewed = contract.submitted || contract.reviewedVersionId === contract.currentVersionId;
+  const completionPct = !reviewed ? 0
+    : contract.submitted || !total ? 100 : Math.round((resolved / total) * 100);
   const clauses = version?.clauses ?? [];
   const previewLen = Math.min(3, clauses.length);
   const previewClauses = new Array(previewLen);
@@ -227,18 +226,6 @@ function getContractSummaryIndex(): SummaryIndexEntry[] {
       }
     }
 
-    const contractIds = contracts.map(contract => contract.id);
-    const reviewedContractIds = new Set<string>();
-    const contractPlaceholders = contractIds.map(() => "?").join(", ");
-    const reviewAuditRows = db
-      .prepare(
-        `SELECT DISTINCT contract_id FROM audit_events WHERE contract_id IN (${contractPlaceholders}) AND action IN ('playbook_review', 'review')`,
-      )
-      .all(...contractIds);
-    for (const row of reviewAuditRows) {
-      if (row.contract_id) reviewedContractIds.add(String(row.contract_id));
-    }
-
     const entries: SummaryIndexEntry[] = [];
     for (const contract of contracts) {
       const candidateVersion = versionsById.get(contract.currentVersionId);
@@ -247,7 +234,7 @@ function getContractSummaryIndex(): SummaryIndexEntry[] {
       const riskLevels = new Set<string>();
       for (const f of findings) riskLevels.add(f.riskLevel);
       entries.push({
-        summary: deepFreeze(buildContractSummary(contract, version, findings, reviewedContractIds.has(contract.id))),
+        summary: deepFreeze(buildContractSummary(contract, version, findings)),
         riskLevels,
       });
     }
@@ -260,7 +247,9 @@ export function listContractSummaries(filters?: { status?: string | null; riskLe
   const riskLevel = filters?.riskLevel;
   const entries = getContractSummaryIndex();
   const summaries: ContractRecord[] = [];
+  const allowed = identity.getStore() ? allowedContracts() : null;
   for (const entry of entries) {
+    if (allowed && !allowed.has(entry.summary.id)) continue;
     if (status === "locked" && entry.summary.submitted === false) continue;
     if (status === "draft" && entry.summary.submitted) continue;
     if (riskLevel && !entry.riskLevels.has(riskLevel)) continue;
@@ -346,8 +335,10 @@ export function createContract(input: z.infer<typeof contractInput>, clauses: Co
     };
     insertContract(db, contract);
     insertVersion(db, version);
+    const user = identity.getStore();
+    if (user && user.role !== "demo") getDb().prepare("INSERT INTO access_rights VALUES(?,?,1)").run(contractId, user.uid);
     audit(contractId, "import", { sourceFilename }, { versionLabel: version.versionLabel, clauseUid: null });
-    return { contract: buildContractSummary(contract, version, [], false), version };
+    return { contract: buildContractSummary(contract, version, []), version };
   });
 }
 
@@ -439,6 +430,8 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
     if (!change) return clause;
     const richHtml = source === "manual_edit" && change.richHtml !== undefined
       ? sanitizeRichHtml(change.richHtml) : undefined;
+    if (richHtml && richBody(richHtml) !== change.body.replace(/\r\n?/g, "\n"))
+      throw new HttpError(422, "富文本与审查正文不一致，请重新编辑该条款");
     if (change.body === clause.body && (richHtml === undefined || richHtml === (clause.richHtml ?? ""))) return clause;
     if (change.body !== clause.body) bodyChanges.add(clause.clauseUid);
     modified.add(clause.clauseUid);
@@ -466,10 +459,12 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
     insertFinding(db, {
       ...(appliedFinding ?? finding), id: id(), versionId: version.id, excerptGrounded: !!excerptRange, excerptRange,
       ...(touched ? { suggestion: "", warnings: [] } : {}),
-      ...(touched && !appliedFinding ? { status: "pending", decidedBy: null, decidedAt: null } : {}),
+      ...(touched && !appliedFinding ? { status: "pending", ignoreReason: undefined, decidedBy: null, decidedAt: null } : {}),
     });
   }
-  const updated = { ...contract, currentVersionId: version.id, currentVersionLabel: version.versionLabel,
+  const updated = { ...contract, currentVersionId: version.id,
+    reviewedVersionId: !bodyChanges.size && contract.reviewedVersionId === current.id
+      ? version.id : contract.reviewedVersionId, currentVersionLabel: version.versionLabel,
     hasUnconfirmedEdits: true, updatedAt: version.createdAt };
   updateContract(updated);
   audit(contractId, source, { baseVersionId, versionId: version.id, changedClauseUids: [...modified], summary },

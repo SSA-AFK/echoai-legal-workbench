@@ -8,7 +8,6 @@ import {
   Bookmark,
   Copy,
   FileText,
-  Mic,
   Plus,
   Share,
   Sparkles,
@@ -31,6 +30,7 @@ export interface ChatThreadViewProps {
   composerText: string;
   onComposerTextChange: (val: string) => void;
   busyAi: boolean;
+  streamingHere: boolean;
   streamingText: string;
   activeSkillLabel: string | null;
   savedAnswerSet: ReadonlySet<string>;
@@ -41,7 +41,7 @@ export interface ChatThreadViewProps {
   onPulseClause: (clauseUid: string) => void;
   onPreviewFinding: (finding: ReviewFindingRecord) => void;
   onApplyFinding: (finding: ReviewFindingRecord) => Promise<void>;
-  onIgnoreFinding: (findingId: string) => Promise<void>;
+  onIgnoreFinding: (findingId: string, reason?: string) => Promise<void>;
   onBookmarkTurn: (idx: number) => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -58,6 +58,7 @@ export function ChatThreadView({
   composerText,
   onComposerTextChange,
   busyAi,
+  streamingHere,
   streamingText,
   activeSkillLabel,
   savedAnswerSet,
@@ -128,13 +129,17 @@ export function ChatThreadView({
 
           <button
             type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(window.location.href);
-              onNotify("分享链接已复制");
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(window.location.href);
+                onNotify("已复制本机链接，仅限能访问此工作台的浏览器打开");
+              } catch {
+                onNotify("复制失败，请手动复制浏览器地址");
+              }
             }}
             className="w-9 h-9 rounded-[10px] text-[#131a22]/70 hover:bg-[#ebeff2] hover:text-[#131a22] active:scale-[0.96] inline-flex items-center justify-center transition cursor-pointer"
-            title="分享"
-            aria-label="分享"
+            title="复制本机链接"
+            aria-label="复制本机链接"
           >
             <Share className="w-[17px] h-[17px]" strokeWidth={1.6} />
           </button>
@@ -231,9 +236,13 @@ export function ChatThreadView({
                 <div className="echo-acts">
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(msg.content);
-                      onNotify("已复制回复");
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(msg.content);
+                        onNotify("已复制回复");
+                      } catch {
+                        onNotify("复制失败，请手动选择回复内容");
+                      }
                     }}
                     className="w-8 h-8 rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
                     title="复制"
@@ -264,7 +273,7 @@ export function ChatThreadView({
             )
           )}
 
-          {busyAi && (
+          {streamingHere && (
             <div className="mb-6 space-y-2">
               <div className="text-[12.5px] text-[#007d51] flex items-center gap-2">
                 <Sparkles className="w-3.5 h-3.5 animate-pulse" />
@@ -346,15 +355,6 @@ export function ChatThreadView({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onNotify("语音输入需在浏览器授权麦克风")}
-                className="w-[29px] h-[29px] rounded-full text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
-                title="语音输入"
-                aria-label="语音输入"
-              >
-                <Mic className="w-[16px] h-[16px]" strokeWidth={1.8} />
-              </button>
               <button
                 type="button"
                 disabled={busyAi || !composerText.trim()}

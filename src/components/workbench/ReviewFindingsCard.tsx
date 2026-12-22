@@ -13,7 +13,7 @@ export interface ReviewFindingsCardProps {
   onPulseClause: (clauseUid: string) => void;
   onPreviewFinding: (finding: ReviewFindingRecord) => void;
   onApplyFinding: (finding: ReviewFindingRecord) => Promise<void>;
-  onIgnoreFinding: (findingId: string) => Promise<void>;
+  onIgnoreFinding: (findingId: string, reason?: string) => Promise<void>;
 }
 
 export function ReviewFindingsCard({
@@ -26,6 +26,9 @@ export function ReviewFindingsCard({
   onApplyFinding,
   onIgnoreFinding,
 }: ReviewFindingsCardProps) {
+  const [ignoring, setIgnoring] = React.useState("");
+  const [reason, setReason] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
   if (findings.length === 0) return null;
   const pendingHigh = findings.filter((f) => f.riskLevel === "high" && f.status === "pending").length;
 
@@ -88,7 +91,7 @@ export function ReviewFindingsCard({
 
                 {f.status !== "pending" && (
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#f3f9f6] text-[#007d51] font-medium">
-                    {f.status === "accepted" ? "已一键采纳" : "已忽略"} · {f.decidedBy || actorFallbackName}
+                    {f.status === "accepted" ? "已一键采纳" : "已忽略"} · {f.decidedBy || actorFallbackName}{f.ignoreReason && " · " + f.ignoreReason}
                   </span>
                 )}
               </div>
@@ -121,7 +124,7 @@ export function ReviewFindingsCard({
                   )}
                   <button
                     type="button"
-                    disabled={Boolean(applyingFindingId)}
+                    disabled={Boolean(applyingFindingId) || !f.suggestion || !f.excerptGrounded}
                     onClick={() => void onApplyFinding(f)}
                     className="h-7 px-3 rounded-[6px] bg-[#007d51] hover:bg-[#009d82] text-white text-[12px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                   >
@@ -131,11 +134,30 @@ export function ReviewFindingsCard({
                   <button
                     type="button"
                     disabled={Boolean(applyingFindingId)}
-                    onClick={() => void onIgnoreFinding(f.id)}
+                    onClick={() => {
+                      if (f.riskLevel !== "high") return void onIgnoreFinding(f.id);
+                      setIgnoring(f.id);
+                      setReason("");
+                    }}
                     className="h-7 px-2.5 rounded-[6px] border border-[#e5e8ec] bg-white text-[#4e565f] hover:bg-[#ebeff2] text-[12px] transition cursor-pointer disabled:opacity-50"
                   >
                     忽略风险
                   </button>
+                  {ignoring === f.id && <div className="w-full mt-1 space-y-2">
+                    <textarea autoFocus aria-label="忽略高风险的理由" value={reason} maxLength={500}
+                      placeholder="填写忽略依据，将记录到审计日志（最多 500 字）"
+                      className="w-full border border-[#d4dbe0] rounded-[6px] p-2 text-xs focus:border-[#007d51]"
+                      onChange={e => setReason(e.target.value)} />
+                    <div className="flex gap-3 items-center text-xs">
+                      <button type="button" className="rounded-[6px] bg-[#007d51] text-white px-3 py-1.5 disabled:opacity-50"
+                        disabled={!reason.trim() || submitting} onClick={async () => {
+                          setSubmitting(true);
+                          try { await onIgnoreFinding(f.id, reason.trim()); }
+                          finally { setSubmitting(false); }
+                        }}>确认忽略</button>
+                      <button type="button" disabled={submitting} onClick={() => setIgnoring("")}>取消</button>
+                    </div>
+                  </div>}
                 </div>
               )}
             </div>

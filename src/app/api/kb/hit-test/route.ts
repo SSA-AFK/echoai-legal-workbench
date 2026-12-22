@@ -1,3 +1,4 @@
+import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { category, nonempty, readJson, requireAdmin, respond, stance } from "@/lib/http";
 import { hitTestKnowledge } from "@/lib/ai/retrieval";
@@ -12,7 +13,7 @@ const hitTestInput = z.object({
   rerank: z.boolean().optional(),
 });
 
-export function POST(request: Request): Promise<Response> {
+function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const input = await readJson(request, hitTestInput);
@@ -26,3 +27,5 @@ export function POST(request: Request): Promise<Response> {
     );
   });
 }
+
+export const POST = protect("account", handlePOST);

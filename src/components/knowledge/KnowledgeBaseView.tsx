@@ -22,6 +22,7 @@ import { StandardQaTab } from "./StandardQaTab";
 export type { KbLibraryItem };
 
 export interface KnowledgeBaseViewProps {
+  canManage: boolean;
   kbs: KbLibraryItem[];
   playbookRules: PlaybookRuleRecord[];
   qaEntries: KbQaEntryRecord[];
@@ -30,6 +31,7 @@ export interface KnowledgeBaseViewProps {
 }
 
 export function KnowledgeBaseView({
+  canManage,
   kbs,
   playbookRules,
   qaEntries,
@@ -99,7 +101,7 @@ export function KnowledgeBaseView({
             </p>
           </div>
 
-          <button
+          {canManage && <button
             type="button"
             onClick={handleToggleAdminMode}
             className={`h-8 px-3 rounded-[6px] border text-[13px] inline-flex items-center gap-1.5 transition cursor-pointer ${
@@ -110,7 +112,7 @@ export function KnowledgeBaseView({
           >
             {adminMode ? <Unlock className="w-[14px] h-[14px]" /> : <Lock className="w-[14px] h-[14px]" />}
             <span>{adminMode ? "管理员视图（可维护与调试）" : "法务只读视图 · 切换管理员"}</span>
-          </button>
+          </button>}
         </header>
 
         <div className="flex items-center gap-4 mb-4 flex-wrap">

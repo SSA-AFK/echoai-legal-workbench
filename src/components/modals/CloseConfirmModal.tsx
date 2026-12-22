@@ -5,11 +5,11 @@ import { AlertTriangle, X } from "lucide-react";
 import type { ContractRecord } from "@/lib/types";
 
 export interface CloseConfirmModalProps {
+  canLock: boolean;
   open: boolean;
   onClose: () => void;
   contract: ContractRecord | null;
   pendingHighCount: number;
-  totalFindingsCount?: number;
   acceptedCount: number;
   ignoredCount: number;
   actorName: string;
@@ -18,11 +18,11 @@ export interface CloseConfirmModalProps {
 }
 
 export function CloseConfirmModal({
+  canLock,
   open,
   onClose,
   contract,
   pendingHighCount,
-  totalFindingsCount = 0,
   acceptedCount,
   ignoredCount,
   actorName,
@@ -32,6 +32,7 @@ export function CloseConfirmModal({
   const [busy, setBusy] = useState(false);
   if (!open || !contract) return null;
 
+  const needsReview = !contract.submitted && contract.reviewedVersionId !== contract.currentVersionId;
   const run = async (act: "confirm_lock" | "save_draft" | "discard") => {
     setBusy(true);
     try {
@@ -86,9 +87,9 @@ export function CloseConfirmModal({
           </div>
         )}
 
-        {pendingHighCount === 0 && totalFindingsCount === 0 && onRunPlaybookReview && (
+        {needsReview && onRunPlaybookReview && (
           <div className="mt-2 p-2.5 rounded-[6px] bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[12.5px] leading-[1.55] flex items-center justify-between gap-2">
-            <span>本合同尚未执行 Playbook 风险把关，建议定稿前先扫描一次。</span>
+            <span>当前版本尚未完成审查，请先扫描再定稿。</span>
             <button
               type="button"
               onClick={onRunPlaybookReview}
@@ -118,7 +119,8 @@ export function CloseConfirmModal({
           </button>
           <button
             type="button"
-            disabled={busy || pendingHighCount > 0}
+            title={canLock ? undefined : "仅法务人员或管理员可定稿"}
+            disabled={!canLock || busy || needsReview || pendingHighCount > 0}
             onClick={() => run("confirm_lock")}
             className="h-8 px-3.5 rounded-[6px] text-[13px] font-medium text-white bg-[#007d51] hover:bg-[#009d82] disabled:opacity-45 disabled:cursor-not-allowed transition cursor-pointer"
           >

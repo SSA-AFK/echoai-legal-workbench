@@ -1,10 +1,11 @@
+import { protect } from "@/lib/auth/guard";
 import { contractInput, createContract, listContractSummaries } from "@/lib/domain/contracts";
 import { HttpError, nonempty, readJson, respond } from "@/lib/http";
 import { extractDocument, parseClauses } from "@/lib/documents/parser";
 
 export const runtime = "nodejs";
 
-export function GET(request: Request): Response {
+function handleGET(request: Request): Response {
   const query = new URL(request.url).searchParams;
   const status = query.get("status");
   const riskLevel = query.get("riskLevel");
@@ -12,7 +13,7 @@ export function GET(request: Request): Response {
   return Response.json({ contracts });
 }
 
-export function POST(request: Request): Promise<Response> {
+function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
       const form = await request.formData().catch(() => { throw new HttpError(400, "上传表单无法读取"); });
@@ -28,3 +29,7 @@ export function POST(request: Request): Promise<Response> {
     return Response.json(createContract(input, parseClauses(input.text)), { status: 201 });
   });
 }
+
+export const GET = protect("account", handleGET);
+
+export const POST = protect("account", handlePOST);

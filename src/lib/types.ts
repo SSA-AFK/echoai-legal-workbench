@@ -34,6 +34,7 @@ export interface ContractMeta {
 }
 
 export interface ContractRecord {
+  reviewedVersionId?: string;
   id: string;
   title: string;
   counterparty: string;
@@ -69,6 +70,7 @@ export interface ContractVersionRecord {
 }
 
 export interface ReviewFindingRecord {
+  ignoreReason?: string;
   id: string;
   contractId: string;
   versionId: string;

@@ -1,12 +1,49 @@
+import { richBlocks } from "./rich-blocks";
 import { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun } from "docx";
 import type { AuditEventRecord, ClauseDiffResult, ContractRecord, ContractVersionRecord, DiffToken, ExportFormat, ReviewFindingRecord } from "@/lib/types";
 
-function runs(token: DiffToken): TextRun[] {
+function runs(token: DiffToken, style?: { bold: boolean; italics: boolean; underline: boolean }): TextRun[] {
   return token.value.split("\n").map((text, index) => new TextRun({
-    text, break: index ? 1 : undefined, strike: token.type === "removed",
+    text, bold: style?.bold, italics: style?.italics, break: index ? 1 : undefined, strike: token.type === "removed",
     color: token.type === "removed" ? "A00000" : token.type === "added" ? "007030" : undefined,
-    underline: token.type === "added" ? { type: "single" } : undefined,
+    underline: token.type === "added" || style?.underline ? { type: "single" } : undefined,
   }));
+}
+
+// Walk the new text once. Deletions belong at the cursor and consume no rich-text offsets.
+function formattedParagraphs(html: string, tokens: DiffToken[]) {
+  const blocks = richBlocks(html);
+  const plain = blocks.map(b => b.spans.map(s => s.text).join("")).join("\n");
+  if (plain !== tokens.filter(t => t.type !== "removed").map(t => t.value).join("")) {
+    // Legacy snapshots may have different rendered and reviewed bodies. Export only the reviewed text.
+    return [new Paragraph({ children: tokens.flatMap(t => runs(t)) })];
+  }
+  let index = 0;
+  let offset = 0;
+  return blocks.map((block, bi) => {
+    const children = block.prefix ? [new TextRun(block.prefix)] : [];
+    const deletions = () => {
+      while (tokens[index]?.type === "removed") children.push(...runs(tokens[index++]));
+    };
+    const consume = (length: number, style?: typeof block.spans[number]) => {
+      while (length) {
+        deletions();
+        const token = tokens[index];
+        const n = Math.min(length, token.value.length - offset);
+        if (style) children.push(...runs({ type: token.type, value: token.value.slice(offset, offset + n) }, style));
+        length -= n;
+        offset += n;
+        if (offset === token.value.length) {
+          index++;
+          offset = 0;
+        }
+      }
+    };
+    for (const span of block.spans) consume(span.text.length, span);
+    deletions();
+    if (bi < blocks.length - 1) consume(1); // paragraph break
+    return new Paragraph({ children, alignment: block.alignment, indent: block.depth ? { left: block.depth * 360 } : undefined });
+  });
 }
 
 function escape(value: string): string {
@@ -38,12 +75,15 @@ ${attachments.map(value => `<p>${escape(value)}</p>`).join("")}<h2>审计记录<
   const redline = format === "docx-redline";
   const children: Array<Paragraph | Table> = [new Paragraph({ text: contract.title, heading: "Title" }),
     ...identity.map(text => new Paragraph(text))];
+  const rich = new Map(version.clauses.map(c => [c.clauseUid, c.richHtml]));
   const clauses = redline ? diffs : version.clauses.map(clause => ({
     ...clause, tokens: [{ type: "equal", value: clause.body } satisfies DiffToken],
   }));
   for (const clause of clauses) {
     if (clause.title) children.push(new Paragraph({ text: clause.title, heading: "Heading2" }));
-    children.push(new Paragraph({ children: clause.tokens.flatMap(runs) }));
+    const html = rich.get(clause.clauseUid);
+    if (html) children.push(...formattedParagraphs(html, clause.tokens));
+    else children.push(new Paragraph({ children: clause.tokens.flatMap(t => runs(t)) }));
     if (clause.clauseUid === "c4" && feeRows.length) {
       children.push(new Paragraph(feeTitle), new Table({
         rows: [["服务模块", "规格与服务期限", "含税年费（元）"], ...feeRows.map(row => [row.item, row.spec, row.amount])]

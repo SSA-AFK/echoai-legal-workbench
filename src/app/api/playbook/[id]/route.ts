@@ -1,9 +1,10 @@
+import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond, type RouteContext } from "@/lib/http";
 import { libraryName, ruleById, ruleInput } from "@/lib/domain/knowledge";
 import { audit, encode, now } from "@/lib/db/store";
 
-export function PATCH(request: Request, context: RouteContext): Promise<Response> {
+function handlePATCH(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const { id } = await context.params;
@@ -19,7 +20,7 @@ export function PATCH(request: Request, context: RouteContext): Promise<Response
   });
 }
 
-export function DELETE(request: Request, context: RouteContext): Promise<Response> {
+function handleDELETE(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const { id } = await context.params;
@@ -31,3 +32,7 @@ export function DELETE(request: Request, context: RouteContext): Promise<Respons
     });
   });
 }
+
+export const PATCH = protect("account", handlePATCH);
+
+export const DELETE = protect("account", handleDELETE);

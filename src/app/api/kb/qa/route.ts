@@ -1,3 +1,5 @@
+import { current } from "@/lib/auth/context";
+import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
 import { readJson, respond } from "@/lib/http";
 import { libraryName, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/domain/knowledge";
@@ -6,14 +8,14 @@ import type { KbQaEntryRecord } from "@/lib/types";
 
 export const runtime = "nodejs";
 
-export function GET(): Response {
+function handleGET(_request: Request): Response {
   return Response.json({ qaEntries: listQaEntries() });
 }
 
-export function POST(request: Request): Promise<Response> {
+function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     const input = await readJson(request, qaSubmitInput);
-    const isAdmin = request.headers.get("x-echoai-admin-mode") === "true";
+    const isAdmin = current().role === "admin" && request.headers.get("x-echoai-admin-mode") === "true";
     const actor = preferences().name;
     const status = isAdmin && input.status === "approved" ? "approved" : "pending";
     const timestamp = now();
@@ -44,3 +46,7 @@ export function POST(request: Request): Promise<Response> {
     });
   });
 }
+
+export const GET = protect("account", handleGET);
+
+export const POST = protect("account", handlePOST);

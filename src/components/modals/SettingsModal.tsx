@@ -1,5 +1,7 @@
 "use client";
 
+import { AccountPanel } from "./AccountPanel";
+import { leaveWorkspace } from "@/lib/client/session";
 import React, { useEffect, useState } from "react";
 import { FileText, ShieldCheck, User, X } from "lucide-react";
 import type { ExportFormat, Stance, UserPreferences } from "@/lib/types";
@@ -12,7 +14,8 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal({ open, onClose, preferences, onSavePreferences }: SettingsModalProps) {
-  const [tab, setTab] = useState<"profile" | "review" | "security">("profile");
+  const [tab, setTab] = useState<"profile" | "review" | "security" | "account">("profile");
+  const [email, setEmail] = useState(preferences.email);
   const [name, setName] = useState(preferences.name);
   const [stance, setStance] = useState<Stance>(preferences.stance);
   const [exportFmt, setExportFmt] = useState<ExportFormat>(preferences.exportFmt);
@@ -24,6 +27,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
   useEffect(() => {
     if (open) {
       setName(preferences.name);
+      setEmail(preferences.email);
       setStance(preferences.stance);
       setExportFmt(preferences.exportFmt);
       setFontFamily(preferences.fontFamily || "");
@@ -38,6 +42,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
     setSaving(true);
     try {
       await onSavePreferences({
+        email: email.trim(),
         name: name.trim() || preferences.name,
         stance,
         exportFmt,
@@ -66,7 +71,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
         aria-label="账户与设置"
       >
         <nav
-          className="w-[172px] shrink-0 border-r px-3 py-4 flex flex-col gap-1"
+          className="w-[116px] sm:w-[172px] shrink-0 border-r px-3 py-4 flex flex-col gap-1"
           style={{ background: "var(--side-bg)", borderColor: "var(--border)" }}
         >
           <div className="px-2 pt-0.5 pb-3 text-[13px] font-semibold tracking-[-0.01em] text-[#131a22]">
@@ -76,6 +81,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
             [
               { id: "profile", label: "个人资料", icon: User },
               { id: "review", label: "审查偏好", icon: FileText },
+              { id: "account", label: "账号与权限", icon: ShieldCheck },
               { id: "security", label: "通用与安全", icon: ShieldCheck },
             ] as const
           ).map((item) => {
@@ -97,6 +103,14 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
               </button>
             );
           })}
+          <button className="mt-auto py-2 rounded-lg text-red-700 hover:bg-red-50 cursor-pointer" onClick={async () => {
+            if (!confirm("退出会清除本标签页未保存的草稿，确认退出？")) return;
+            try {
+              const res = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) });
+              if (res.ok) leaveWorkspace();
+              else alert("退出失败，请重试");
+            } catch { alert("连接失败，请重试"); }
+          }}>退出登录</button>
         </nav>
 
         <div className="flex-1 flex flex-col min-w-0 bg-white">
@@ -105,7 +119,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
             style={{ borderColor: "var(--side-line)" }}
           >
             <h3 className="text-[15px] font-semibold text-[#131a22]">
-              {tab === "profile" ? "个人资料" : tab === "review" ? "审查偏好" : "通用与安全"}
+              {tab === "profile" ? "个人资料" : tab === "review" ? "审查偏好" : tab === "account" ? "账号与权限" : "通用与安全"}
             </h3>
             <button
               type="button"
@@ -118,6 +132,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
           </header>
 
           <div className="flex-1 overflow-y-auto p-5 text-[13px]">
+            {tab === "account" && <AccountPanel />}
             {tab === "profile" && (
               <>
                 <div className="flex items-center gap-3.5 pb-4 mb-4 border-b border-[#f5f5f5]">
@@ -155,11 +170,8 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
                   <div className="flex items-center justify-between gap-4 py-3">
                     <div>
                       <b className="block text-[13.5px] font-medium text-[#131a22]">工作邮箱</b>
-                      <small className="block text-[12px] text-[#9ca3af] mt-0.5">{preferences.email}</small>
+                      <input type="email" aria-label="工作邮箱" placeholder="联系邮箱（不改变登录账号）" value={email} onChange={e => setEmail(e.target.value)} className="max-w-full w-56 p-1 border-b border-[var(--border)]" />
                     </div>
-                    <span className="text-[11px] text-[#9ca3af] bg-[#ebeff2] px-2 py-[1px] rounded-full whitespace-nowrap">
-                      企业 SSO 绑定
-                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-4 py-3">
                     <div>
@@ -182,7 +194,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
                   <div className="flex items-center justify-between gap-4 py-3">
                     <div>
                       <b className="block text-[13.5px] font-medium text-[#131a22]">当前登录设备</b>
-                      <small className="block text-[12px] text-[#9ca3af] mt-0.5">Windows · 桌面端 · 当前会话</small>
+                      <small className="block text-[12px] text-[#9ca3af] mt-0.5">当前浏览器</small>
                     </div>
                     <span className="text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-[#f3f9f6] text-[#007d51]">
                       在线
@@ -292,7 +304,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
                     <span>企业数据安全与隐私承诺</span>
                   </b>
                   <p className="text-[12.5px] leading-[1.65] text-[#4e565f]">
-                    所有合同正文、版本快照与审计日志均存储在本地 SQLite 数据库中，绝不用于第三方模型训练。未配置外部 API Key 时自动运行在离线演示模式。
+                    合同、版本和审计记录保存在本机。在线对话、审查、修订及语义复核可能将相关内容发送至已配置的模型服务。合同分析默认在本机执行，编辑草稿暂存于当前浏览器标签页。
                   </p>
                 </div>
                 <div className="mt-4 space-y-1.5">
@@ -333,6 +345,7 @@ export function SettingsModal({ open, onClose, preferences, onSavePreferences }:
             </button>
             <button
               type="button"
+              hidden={tab === "account"}
               disabled={saving}
               onClick={handleSave}
               className="h-8 px-3.5 rounded-[6px] text-[13px] font-medium text-[#f9fafc] bg-[#007d51] hover:bg-[#009d82] active:scale-[0.97] transition cursor-pointer"

@@ -1,3 +1,4 @@
+import { identity } from "@/lib/auth/context";
 import { z } from "zod";
 import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
@@ -84,6 +85,8 @@ export function writeDocument(document: KbDocumentRecord): void {
 }
 
 export function listQaEntries(): KbQaEntryRecord[] {
+  if (identity.getStore() && identity.getStore()?.role !== "admin")
+    return rows<KbQaEntryRecord>("SELECT data FROM kb_qa_entries WHERE status='approved' ORDER BY rowid DESC");
   return rows<KbQaEntryRecord>("SELECT data FROM kb_qa_entries ORDER BY rowid DESC");
 }
 

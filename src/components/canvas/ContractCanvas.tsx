@@ -5,12 +5,13 @@ import type { Editor } from "@tiptap/react";
 import { AlertTriangle } from "lucide-react";
 import { plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text";
 import type { ClauseDiffResult, ContractClause, ExportFormat, UserPreferences } from "@/lib/types";
+import { ContractAnalysisDrawer } from "./ContractAnalysisDrawer";
 import { CanvasAuditDrawer } from "./CanvasAuditDrawer";
 import { CanvasFloatingAiBar } from "./CanvasFloatingAiBar";
 import { CanvasFooter } from "./CanvasFooter";
 import { CanvasPaperPages } from "./CanvasPaperPages";
 import { CanvasToolbar } from "./CanvasToolbar";
-import type { ClauseDraft } from "./TiptapClauseEditor";
+import { useClauseDrafts } from "./useClauseDrafts";
 import type { ConflictState, ContractDetailBundle, LiveDiffPreview } from "./types";
 
 export type { ConflictState, ContractDetailBundle, LiveDiffPreview };
@@ -69,7 +70,7 @@ export const ContractCanvas = memo(function ContractCanvas({
 
   const [viewMode, setViewMode] = useState<"diff" | "clean">("diff");
   const [editing, setEditMode] = useState(false);
-  const draftsRef = useRef<Record<string, ClauseDraft>>({});
+  const [riskIndex, setRiskIndex] = useState(-1);
   const [focusUid, setFocusUid] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [activeEditorState, setActiveEditorState] = useState<Editor | null>(null);
@@ -145,17 +146,14 @@ export const ContractCanvas = memo(function ContractCanvas({
     setEditMode(true);
   }, [canEdit]);
 
+  const { draftsRef, draftNotice, handleDraftChange, clearDraft } = useClauseDrafts(version, canEdit, beginEdit);
   const exitEdit = useCallback(() => {
-    draftsRef.current = {};
+    clearDraft();
     setActiveEditorState(null);
     setFocusUid(undefined);
     setEditMode(false);
     setViewMode("diff");
-  }, []);
-
-  const handleDraftChange = useCallback((uid: string, draft: ClauseDraft) => {
-    draftsRef.current[uid] = draft;
-  }, []);
+  }, [clearDraft]);
 
   const handleFocusEditor = useCallback((editor: Editor | null) => {
     setActiveEditorState((prev) => (prev === editor ? prev : editor));
@@ -211,6 +209,15 @@ export const ContractCanvas = memo(function ContractCanvas({
     setTimeout(() => setPulsedUid(null), 2400);
   };
 
+  const risks = detail.findings.filter(f => f.status === "pending" && f.riskLevel !== "ok");
+  const jumpRisk = (direction: number) => {
+    const start = riskIndex < 0 && direction < 0 ? 0 : riskIndex;
+    const index = (start + direction + risks.length) % risks.length;
+    setRiskIndex(index);
+    handleJumpToClause(risks[index].clauseUid);
+  };
+  const needsReview = canEdit && contract.reviewedVersionId !== version.id;
+
   const handleSelectPage = (page: number) => {
     setCurrentPage(page);
     document.getElementById(`docx-page-${page}`)?.scrollIntoView({ behavior: "smooth" });
@@ -242,7 +249,10 @@ export const ContractCanvas = memo(function ContractCanvas({
         onRequestFinalize={onRequestFinalize}
         onExport={onExport}
         onSelectViewMode={(mode) => {
-          if (mode === "diff" && editMode) exitEdit();
+          if (mode === "diff" && editMode) {
+            if (draftNotice && !window.confirm("放弃本标签页未保存的条款修改？")) return;
+            exitEdit();
+          }
           setViewMode(mode);
         }}
         onToggleEdit={() => void handleToggleEdit()}
@@ -251,6 +261,33 @@ export const ContractCanvas = memo(function ContractCanvas({
         onCustomFontChange={setCustomFont}
         onCustomSizeChange={setCustomSize}
       />
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#e2e7ec] bg-white px-4 py-2 text-xs text-[#4e565f]">
+        {editMode ? (
+          <>
+            <span role="status">{draftNotice || "编辑中"}</span>
+            <button disabled={saving} className="hover:underline" onClick={() => {
+              if (!draftNotice || window.confirm("放弃未保存的修改？")) exitEdit();
+            }}>放弃修改</button>
+          </>
+        ) : (
+          <>
+            <ContractAnalysisDrawer version={version} onJump={handleJumpToClause} />
+            {needsReview && <button disabled={busyAi} className="text-[#007d51] hover:underline disabled:opacity-50"
+              onClick={() => void onSelectionAiAction("请帮我按 Playbook 红线审查这份合同")}>
+              {contract.reviewedVersionId || contract.hasUnconfirmedEdits ? "待复审 · 重新审查" : "开始审查"}
+            </button>}
+            {risks.length > 0 ? (
+              <>
+                <button className="hover:text-[#007d51]" onClick={() => jumpRisk(-1)}>上一风险</button>
+                <span className="tabular-nums">{risks[riskIndex] ? riskIndex + 1 + " / " : "待处理 "}{risks.length}</span>
+                <button className="hover:text-[#007d51]" onClick={() => jumpRisk(1)}>下一风险</button>
+                {risks[riskIndex] && <span role="status" className="w-full text-[#9a6700]">{risks[riskIndex].reason}</span>}
+              </>
+            ) : !needsReview && <span>{contract.submitted ? "已定稿" : isLatestVersion ? "无待处理风险" : "历史版本"}</span>}
+          </>
+        )}
+      </div>
 
       {!isLatestVersion && (
         <div className="px-3 py-[7px] bg-[#f3f9f6] border-b border-[#007d51]/[0.18] flex items-center justify-between gap-2 text-[12px] text-[#007d51] shrink-0">

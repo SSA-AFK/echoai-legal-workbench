@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ArrowUp, ArrowUpRight, ChevronDown, FileText, Mic, Plus } from "lucide-react";
+import { ArrowUp, ArrowUpRight, ChevronDown, FileText, Plus } from "lucide-react";
 import type { ContractRecord } from "@/lib/types";
 import { AnimatedGreeting } from "./AnimatedGreeting";
 import { ContractPickerPopover } from "./ContractPickerPopover";
@@ -17,7 +17,6 @@ export interface WorkbenchHomeViewProps {
   onComposerTextChange: (val: string) => void;
   busyAi: boolean;
   onSendMessage: (textOverride?: string) => void;
-  onNotify: (msg: string) => void;
 }
 
 export function WorkbenchHomeView({
@@ -31,7 +30,6 @@ export function WorkbenchHomeView({
   onComposerTextChange,
   busyAi,
   onSendMessage,
-  onNotify,
 }: WorkbenchHomeViewProps) {
   return (
     <div className="flex-1 overflow-y-auto overflow-x-hidden relative flex flex-col">
@@ -96,15 +94,6 @@ export function WorkbenchHomeView({
               </button>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onNotify("语音输入需在浏览器授权麦克风")}
-                className="w-[29px] h-[29px] rounded-full text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center transition cursor-pointer"
-                title="语音输入"
-                aria-label="语音输入"
-              >
-                <Mic className="w-[16px] h-[16px]" strokeWidth={1.8} />
-              </button>
               <button
                 type="submit"
                 disabled={busyAi || !composerText.trim()}

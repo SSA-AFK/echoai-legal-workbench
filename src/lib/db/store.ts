@@ -1,3 +1,4 @@
+import { identity } from "@/lib/auth/context";
 import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import { cachedByDomain, prepareCached } from "@/lib/db/cache";
@@ -20,6 +21,8 @@ const PREFS_SQL = "SELECT data FROM user_preferences WHERE id = 1";
 
 export function preferences(): UserPreferences {
   const db = getDb();
+  const active = identity.getStore();
+  if (active) return { ...active.profile };
   const cached = cachedByDomain<UserPreferences>(db, "preferences", "user_preferences", () => {
     const row = prepareCached(db, PREFS_SQL).get() as { data: string } | undefined;
     return JSON.parse(String(row?.data)) as UserPreferences;
@@ -43,8 +46,16 @@ export function audit(
     kind: edit ? "edit" : "audit",
     versionLabel: edit?.versionLabel ?? "",
     clauseUid: edit?.clauseUid ?? null,
-    detail: action,
-    payloadJson: encode(payload),
+    detail: action === "finding_ignored" && "ignoreReason" in payload && payload.ignoreReason
+      ? "忽略风险 · " + payload.ignoreReason : action,
+    payloadJson: encode({ ...payload, actorId: identity.getStore()?.uid }),
     createdAt: now(),
   });
+}
+
+export function savedTurns() {
+  const user = identity.getStore();
+  if (!user) throw new Error("需要登录");
+  if (user.role === "demo") return rows("SELECT data FROM saved_turns ORDER BY rowid DESC");
+  return rows("SELECT data FROM saved_turns WHERE id IN (SELECT item FROM private_saves WHERE uid=?) ORDER BY rowid DESC", user.uid);
 }

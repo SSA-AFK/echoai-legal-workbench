@@ -1,3 +1,4 @@
+import { identity } from "@/lib/auth/context";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { z } from "zod";
 import { diffArrays } from "diff";
@@ -6,6 +7,7 @@ import { normalizePolicyText } from "@/lib/ai/retrieval";
 import type { CitationItem, ContractClause, ContractMeta, EngineMode, PlaybookRuleRecord, Stance } from "@/lib/types";
 
 export function createLegalModel() {
+  if (identity.getStore()?.role === "demo") return null;
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!apiKey) return null;
   const baseURL = (process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com").replace(/\/+$/u, "");
@@ -28,7 +30,7 @@ const answerSchema = z.object({ answer: nonempty, sourceIds: z.array(nonempty).m
 const envelope = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1) });
 
 export function engineMode(): EngineMode {
-  return process.env.DEEPSEEK_API_KEY?.trim() ? "live_llm" : "offline_demo";
+  return identity.getStore()?.role !== "demo" && process.env.DEEPSEEK_API_KEY?.trim() ? "live_llm" : "offline_demo";
 }
 
 function isWhitespaceChar(text: string, index: number): boolean {
@@ -221,6 +223,30 @@ export class LLMClient {
       }
     }
     throw new HttpError(502, "模型输出未通过结构校验");
+  }
+
+  async analyze(clauses: ContractClause[], fields: string[], topics: string[], stance: Stance) {
+    const byUid = new Map(clauses.map(c => [c.clauseUid, c.body]));
+    const quote = evidence.refine(q => q.originalExcerpt.length <= 500 &&
+      byUid.get(q.clauseUid)?.includes(q.originalExcerpt), "须逐字引用对应条款正文");
+    const schema = z.object({
+      fields: z.array(z.object({ label: nonempty.refine(s => fields.includes(s)), source: quote })).max(fields.length),
+      topics: z.array(z.object({ label: nonempty.refine(s => topics.includes(s)), source: quote })).max(topics.length),
+      conflicts: z.array(z.object({
+        label: nonempty.max(60), value: nonempty.max(300),
+        sources: z.array(quote).min(2).max(4).refine(q => new Set(q.map(s => s.clauseUid)).size > 1),
+      }).refine(item => {
+        const claims = (item.label + " " + item.value).match(/\d[\d,.]*[%％]?|[甲乙丙丁]方|第[一二三四五六七八九十百]+条/g) ?? [];
+        return claims.every(value => item.sources.some(q => q.originalExcerpt.includes(value)));
+      }, "冲突描述中的关键实体必须来自引文")).max(25),
+    });
+    return this.structured(schema,
+      "只读分析，不改写合同。提取摘要原句、识别已有主题的同义表述、检查跨条款的相互矛盾。排除不同适用条件和明确例外。" +
+      "输出 JSON {fields:[{label,source}],topics:[{label,source}],conflicts:[{label,value,sources}]}。" +
+      "fields 和 topics 的 label 只能取自对应输入列表。source 为 {clauseUid,originalExcerpt}，从 body 连续逐字摘录，不超过500字。" +
+      "缺乏证据时省略该项。每个冲突至少引用两个不同条款，value 仅简述待核对的关系，不添加金额、主体、日期或条款编号。",
+      { clauses: clauses.map(({ clauseUid, title, body }) => ({ clauseUid, title, body })), fields, topics, stance },
+      () => ({ fields: [], topics: [], conflicts: [] }));
   }
 
   async review(clauses: ContractClause[], rules: PlaybookRuleRecord[], knowledge: CitationItem[], stance: Stance, meta: ContractMeta) {

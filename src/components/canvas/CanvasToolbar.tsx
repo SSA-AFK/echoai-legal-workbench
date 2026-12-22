@@ -122,7 +122,7 @@ export function CanvasToolbar({
     <>
       {/* 1. Tab Bar (48px) */}
       <div
-        className="h-12 px-3 flex items-center justify-between gap-2 border-b shrink-0 bg-white"
+        className="echo-canvas-tabs h-12 px-3 flex items-center justify-between gap-2 border-b shrink-0 bg-white"
         style={{ borderColor: "var(--border)" }}
       >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -215,7 +215,7 @@ export function CanvasToolbar({
                   }}
                   className="w-full px-2.5 py-2 rounded-[6px] text-left text-[13px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
-                  <span>导出风险审查报告（PDF/打印）</span>
+                  <span>导出审查报告（HTML，可打印为 PDF）</span>
                 </button>
                 <div className="mx-1.5 my-1 border-t border-[#e5e8ec]" />
                 <div className="px-2.5 py-1 text-[11px] text-[#9ca3af]">导出仅记审计留痕，不膨胀版本号</div>

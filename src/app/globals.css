@@ -716,3 +716,49 @@ textarea {
 }
 .clause-format:focus-visible { outline: 2px solid var(--primary); }
 .clause-format:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.echo-mobile-switch {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .cv-resizer,
+  .echo-canvas-shell.is-mobile-hidden,
+  .echo-canvas-shell:not(.is-expanded) .echo-canvas-tabs > div:last-child > button:first-child,
+  .echo-side:has(~ .echo-canvas-shell) {
+    display: none;
+  }
+  .echo-canvas-shell.is-open {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100% !important;
+    border: 0;
+    transition: none;
+  }
+  .echo-canvas-tabs {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding-block: 6px;
+  }
+  .echo-canvas-tabs > div:first-child {
+    flex-basis: 100%;
+  }
+  .echo-mobile-switch {
+    display: block;
+    position: fixed;
+    top: 49px;
+    right: 12px;
+    z-index: 41;
+    background: #f3f9f6;
+    color: #007d51;
+    border: 1px solid #d2ecdd;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .echo-mobile-switch:has(~ .echo-canvas-shell .cr-log-panel.open) {
+    display: none;
+  }
+}

@@ -1,13 +1,14 @@
+import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond } from "@/lib/http";
 import { libraryName, ruleInput } from "@/lib/domain/knowledge";
 import { audit, encode, id, now, rows } from "@/lib/db/store";
 
-export function GET(): Response {
+function handleGET(_request: Request): Response {
   return Response.json({ playbookRules: rows("SELECT data FROM playbook_rules ORDER BY rowid") });
 }
 
-export function POST(request: Request): Promise<Response> {
+function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     requireAdmin(request);
     const input = await readJson(request, ruleInput);
@@ -19,3 +20,7 @@ export function POST(request: Request): Promise<Response> {
     });
   });
 }
+
+export const GET = protect("account", handleGET);
+
+export const POST = protect("account", handlePOST);

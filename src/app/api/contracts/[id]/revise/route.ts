@@ -1,3 +1,4 @@
+import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { applyChanges, changesInput } from "@/lib/domain/contracts";
 import { getDb, transaction } from "@/lib/db/client";
@@ -10,7 +11,7 @@ const inputSchema = z.union([
   z.object({ ...common, mode: z.literal("ai").optional(), instruction: nonempty.max(10000), clauseUids: z.array(nonempty).min(1).optional() }).strict(),
 ]);
 
-export function POST(request: Request, context: RouteContext): Promise<Response> {
+function handlePOST(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     const { id } = await context.params;
     const input = await readJson(request, inputSchema);
@@ -24,3 +25,5 @@ export function POST(request: Request, context: RouteContext): Promise<Response>
     return Response.json({ ...result, ...revision });
   });
 }
+
+export const POST = protect("contract", handlePOST);

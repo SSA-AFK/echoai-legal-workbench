@@ -1,3 +1,5 @@
+import { current } from "@/lib/auth/context";
+import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { contractById, findingsFor, updateContract, versionById } from "@/lib/domain/contracts";
 import { getDb, transaction } from "@/lib/db/client";
@@ -6,10 +8,11 @@ import { audit, now } from "@/lib/db/store";
 
 const schema = z.object({ action: z.enum(["confirm_lock", "save_draft", "discard"]), baseVersionId: nonempty.optional() });
 
-export function POST(request: Request, context: RouteContext): Promise<Response> {
+function handlePOST(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     const { id } = await context.params;
     const { action, baseVersionId } = await readJson(request, schema);
+    if (action === "confirm_lock" && current().role === "staff") throw new HttpError(403, "仅管理员或法务人员可定稿");
     return transaction(getDb(), () => {
       const contract = contractById(id);
       const current = versionById(id, contract.currentVersionId);
@@ -19,6 +22,7 @@ export function POST(request: Request, context: RouteContext): Promise<Response>
         throw new HttpError(409, "合同已锁定");
       }
       if (action === "confirm_lock") {
+        if (contract.reviewedVersionId !== current.id) throw new HttpError(422, "请先按本合同类型和我方立场审查当前版本");
         const pending = findingsFor(current.id).filter(finding => finding.riskLevel === "high" && finding.status === "pending");
         if (pending.length) throw new HttpError(422, "仍有高风险项待处置", { findingIds: pending.map(finding => finding.id) });
       }
@@ -33,3 +37,5 @@ export function POST(request: Request, context: RouteContext): Promise<Response>
     });
   });
 }
+
+export const POST = protect("contract", handlePOST);

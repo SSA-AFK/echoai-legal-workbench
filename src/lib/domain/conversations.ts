@@ -1,3 +1,4 @@
+import { identity } from "@/lib/auth/context";
 import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { HttpError } from "@/lib/http";
@@ -12,6 +13,11 @@ const RECENT_MESSAGES_SQL = `
 const INSERT_MESSAGE_SQL = "INSERT INTO messages VALUES (?, ?, ?)";
 
 export function listConversations(): ConversationRecord[] {
+  const user = identity.getStore();
+  if (user && user.role !== "demo") return rows(`SELECT data FROM conversations
+    WHERE id IN (SELECT item FROM private_chats WHERE uid=?)
+    AND (contract_id IS NULL OR contract_id IN (SELECT contract FROM access_rights WHERE uid=?))
+    ORDER BY json_extract(data, '$.updatedAt') DESC, rowid`, user.uid, user.uid);
   return rows("SELECT data FROM conversations ORDER BY json_extract(data, '$.updatedAt') DESC, rowid");
 }
 

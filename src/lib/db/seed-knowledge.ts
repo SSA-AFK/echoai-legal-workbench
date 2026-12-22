@@ -1,11 +1,6 @@
 import type { ContractCategory, PlaybookRuleRecord, PolicySignals, RiskLevel, Stance } from "@/lib/types";
 
-export const libraries = [
-  { id: "kb1", name: "劳动合同与竞业限制" },
-  { id: "kb2", name: "合同审查模板库" },
-  { id: "kb3", name: "数据合规资料" },
-  { id: "kb4", name: "演示用示例库" },
-];
+import { libraries } from "@/lib/knowledge/libraries";
 
 export const knowledge = [
   ["kb2", "违约与违约金", "违约审查先确认义务、违约事实、通知及补救期限，再根据损失证据评估违约金的调整空间。保留催告和送达回执。"],

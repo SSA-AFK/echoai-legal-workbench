@@ -1,10 +1,11 @@
+import { protect } from "@/lib/auth/guard";
 import { auditFor, contractById, findingsFor, versionById } from "@/lib/domain/contracts";
 import { diffClauses } from "@/lib/documents/diff";
 import { exportDocument } from "@/lib/documents/exporter";
 import { formats, respond, type RouteContext } from "@/lib/http";
 import { audit, preferences } from "@/lib/db/store";
 
-export function GET(request: Request, context: RouteContext): Promise<Response> {
+function handleGET(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     const { id } = await context.params;
     const query = new URL(request.url).searchParams;
@@ -23,3 +24,5 @@ export function GET(request: Request, context: RouteContext): Promise<Response> 
     } });
   });
 }
+
+export const GET = protect("contract", handleGET);

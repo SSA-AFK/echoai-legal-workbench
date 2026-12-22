@@ -1,19 +1,24 @@
 import type { DatabaseSync } from "node:sqlite";
 import fixtures from "@/lib/db/seed-contracts.json";
 import { indexDocument } from "@/lib/ai/indexing";
-import { knowledge, libraries, seedRules } from "@/lib/db/seed-knowledge";
+import { libraries } from "@/lib/knowledge/libraries";
+import { knowledge, seedRules } from "@/lib/db/seed-knowledge";
 import { encode, insertAudit, insertContract, insertFinding, insertVersion } from "@/lib/db/writers";
 import type { ContractCategory, ContractMeta, ContractVersionRecord, KbDocumentRecord, RiskLevel, UserPreferences } from "@/lib/types";
 
 const timestamp = "2026-12-21T01:40:00.000Z";
 const saasVersionTimes = ["2026-12-20T06:20:00.000Z", "2026-12-20T07:05:00.000Z", timestamp];
 
-export function seedDb(db: DatabaseSync): void {
-  const preferences: UserPreferences = {
+export function defaultPreferences(): UserPreferences {
+  return {
     name: "Olivia", dept: "法务部", role: "法务专员", email: "", company: "星辰智联科技有限公司",
     stance: "甲方", exportFmt: "docx-redline", fontFamily: "宋体", fontSize: "12",
     headerFooter: true, lang: "zh-CN", notify: true,
   };
+}
+
+export function seedDb(db: DatabaseSync): void {
+  const preferences = defaultPreferences();
   db.prepare("INSERT INTO user_preferences VALUES (1, ?)").run(encode(preferences));
   for (const library of libraries) db.prepare("INSERT INTO kb_libraries VALUES (?, ?)").run(library.id, library.name);
   knowledge.forEach(([kbId, title, content], index) => {
@@ -37,7 +42,7 @@ export function seedDb(db: DatabaseSync): void {
     insertContract(db, {
       id, title: name, counterparty: party, category: category as ContractCategory, stance: "甲方",
       kbId, kbTitle: kbName, owner, dueLabel: due, submitted, hasUnconfirmedEdits: false, meta,
-      currentVersionId: versionId(latest), currentVersionLabel: `v1.${latest - 1}`,
+      reviewedVersionId: versionId(latest), currentVersionId: versionId(latest), currentVersionLabel: `v1.${latest - 1}`,
       createdAt: id === "cr1" ? saasVersionTimes[0] : timestamp, updatedAt: timestamp,
     });
     const versions = fixture.versions ?? [{ actor: owner, label: "导入合同", overrides: {} }];

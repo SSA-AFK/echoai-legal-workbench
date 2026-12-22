@@ -125,7 +125,7 @@ export function ContractCard({ contract: c, onOpen, onRequestDelete }: ContractC
                 </span>
               ) : stats?.reviewed === false ? (
                 <span className="inline-flex items-center px-1.5 py-[1px] rounded-full bg-[#eef2ff] text-[#3b5bdb] text-[10.5px] font-medium shrink-0">
-                  未初审
+                  {c.reviewedVersionId || c.hasUnconfirmedEdits ? "待复审" : "未初审"}
                 </span>
               ) : pendingHigh > 0 ? (
                 <span className="inline-flex items-center px-1.5 py-[1px] rounded-full bg-[#d03739]/10 text-[#b91c1c] text-[10.5px] font-medium shrink-0 tabular-nums">
@@ -137,7 +137,7 @@ export function ContractCard({ contract: c, onOpen, onRequestDelete }: ContractC
                 </span>
               ) : (
                 <span className="inline-flex items-center px-1.5 py-[1px] rounded-full bg-[#ebeff2] text-[#4e565f] text-[10.5px] font-medium shrink-0">
-                  审查中
+                  {completionPct === 100 ? "审查完成" : "待处置"}
                 </span>
               )}
             </div>

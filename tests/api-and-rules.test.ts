@@ -4,13 +4,19 @@ import { beforeEach, test } from "node:test";
 process.env.ECHOAI_DB_PATH = ":memory:";
 delete process.env.DEEPSEEK_API_KEY;
 
+let cookie = "";
+process.env.ECHOAI_SETUP_CODE = "test-only";
 beforeEach(async () => {
   (await import("../src/lib/db/client")).resetDbForTesting();
+  const auth = await import("../src/app/api/auth/route");
+  const setup = await auth.POST(request("POST", { action: "setup", code: "test-only", login: "admin", name: "Olivia", company: "测试企业", password: "test-only-password" }));
+  assert.equal(setup.status, 200);
+  cookie = setup.headers.get("set-cookie")!.split(";")[0];
 });
 
 test("bootstrap exposes the complete offline workbench fixture", async () => {
   const { GET } = await import("../src/app/api/bootstrap/route");
-  const response = await GET();
+  const response = await GET(request("GET"));
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(data.contracts.map((contract: { id: string }) => contract.id), ["cr1", "cr2", "cr3", "cr4", "cr5"]);
@@ -25,7 +31,7 @@ test("bootstrap exposes the complete offline workbench fixture", async () => {
 });
 
 const request = (method: string, body?: object, url = "http://localhost/api", headers: Record<string, string> = {}) =>
-  new Request(url, { method, headers: { "Content-Type": "application/json", ...headers }, body: body && JSON.stringify(body) });
+  new Request(url, { method, headers: { cookie, "Content-Type": "application/json", ...headers }, body: body && JSON.stringify(body) });
 const context = (id: string) => ({ params: Promise.resolve({ id }) });
 
 test("dirty DOCX round-trips the clause text and exports visual redlines", async () => {
@@ -38,7 +44,7 @@ test("dirty DOCX round-trips the clause text and exports visual redlines", async
   const buffer = await Packer.toBuffer(new Document({ sections: [{ children: lines.map(line => new Paragraph(line)) }] }));
   const form = new FormData();
   form.set("file", new File([new Uint8Array(buffer)], "服务协议.docx"));
-  const imported = await POST(new Request("http://localhost/api/contracts", { method: "POST", body: form }));
+  const imported = await POST(new Request("http://localhost/api/contracts", { method: "POST", headers: { cookie }, body: form }));
   assert.equal(imported.status, 201);
   const { contract, version } = await imported.json();
   assert.deepEqual(version.clauses.map((clause: { body: string }) => clause.body), ["乙方提供基础服务。", "甲方支付 10,000 元。"]);
@@ -90,7 +96,17 @@ test("overlapping stale edits conflict while disjoint edits merge without bypass
   const pending = (await detail()).findings.filter((f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending");
   assert.deepEqual(pending.map((f: { clauseUid: string }) => f.clauseUid), ["c14"]);
   const findingCtx = { params: Promise.resolve({ id: "cr1", findingId: pending[0].id }) };
-  assert.equal((await decide(request("PATCH", { status: "ignored" }), findingCtx)).status, 200);
+  assert.equal((await decide(request("PATCH", { status: "ignored", ignoreReason: "  " }), findingCtx)).status, 422);
+  assert.equal((await decide(request("PATCH", { status: "ignored", ignoreReason: "已取得例外批准" }), findingCtx)).status, 200);
+  assert.equal((await lock()).status, 422);
+  const { POST: reviewCurrent } = await import("../src/app/api/contracts/[id]/review/route");
+  assert.equal((await reviewCurrent(request("POST", {}), ctx)).status, 200);
+  for (const f of (await detail()).findings) {
+    if (f.riskLevel === "high" && f.status === "pending") {
+      const params = Promise.resolve({ id: "cr1", findingId: f.id });
+      assert.equal((await decide(request("PATCH", { status: "ignored", ignoreReason: "复核通过" }), { params })).status, 200);
+    }
+  }
   assert.equal((await lock()).status, 200);
   assert.equal((await detail()).contract.submitted, true);
   assert.equal((await detail()).versions.length, 5);
@@ -164,7 +180,7 @@ test("five exports only add audit events and use the updated preference name", a
   const { GET: download } = await import("../src/app/api/contracts/[id]/export/route");
   const ctx = context("cr1");
   const before = await (await detail(request("GET"), ctx)).json();
-  const baseline = (await (await prefs.GET()).json()).preferences;
+  const baseline = (await (await prefs.GET(request("GET"))).json()).preferences;
   const result = await prefs.PATCH(request("PATCH", { name: "王宁", dept: "业务部", role: "管理员" }));
   assert.equal(result.status, 200);
   const { preferences } = await result.json();
@@ -294,7 +310,7 @@ test("text-layer PDF and Markdown import through multipart with stable clause ID
   async function upload(name: string, contents: string) {
     const form = new FormData();
     form.set("file", new File([contents], name));
-    const response = await POST(new Request("http://localhost/api/contracts", { method: "POST", body: form }));
+    const response = await POST(new Request("http://localhost/api/contracts", { method: "POST", headers: { cookie }, body: form }));
     assert.equal(response.status, 201, response.status === 201 ? "" : await response.text());
     return (await response.json()).version.clauses as Array<{ title: string; body: string; clauseUid: string }>;
   }
@@ -471,7 +487,7 @@ test("streaming chat invokes Playbook review skill on demand and emits NDJSON sk
 test("bootstrap returns thumbnail previews and DELETE removes contract cleanly", async () => {
   const { GET: bootstrap } = await import("../src/app/api/bootstrap/route");
   const { GET: detail, DELETE: remove } = await import("../src/app/api/contracts/[id]/route");
-  const initial = await (await bootstrap()).json();
+  const initial = await (await bootstrap(request("GET"))).json();
   const cr1 = initial.contracts.find((item: { id: string }) => item.id === "cr1");
   assert.ok(cr1.previewClauses.length > 0);
   assert.equal(typeof cr1.reviewStats.completionPct, "number");
@@ -482,7 +498,7 @@ test("bootstrap returns thumbnail previews and DELETE removes contract cleanly",
   assert.deepEqual(await deleted.json(), { deletedId: "cr1" });
   assert.equal((await detail(request("GET"), context("cr1"))).status, 404);
 
-  const after = await (await bootstrap()).json();
+  const after = await (await bootstrap(request("GET"))).json();
   assert.ok(!after.contracts.some((item: { id: string }) => item.id === "cr1"));
   assert.ok(after.conversations.every((conv: { contractId: string | null }) => conv.contractId !== "cr1"));
 });
@@ -492,7 +508,7 @@ test("GET /api/contracts returns batch-computed summaries with status/riskLevel 
   const { GET: listContracts } = await import("../src/app/api/contracts/route");
   const { GET: detail, DELETE: remove } = await import("../src/app/api/contracts/[id]/route");
 
-  const boot = await (await bootstrap()).json();
+  const boot = await (await bootstrap(request("GET"))).json();
   const listRes = await listContracts(request("GET", undefined, "http://localhost/api/contracts"));
   assert.equal(listRes.status, 200);
   const { contracts } = await listRes.json();
@@ -562,7 +578,7 @@ test("POST /api/contracts returns immediate previewClauses and reviewStats for J
 
   const form = new FormData();
   form.set("file", new File([text], "上传合同.txt", { type: "text/plain" }));
-  const uploadRes = await POST(new Request("http://localhost/api/contracts", { method: "POST", body: form }));
+  const uploadRes = await POST(new Request("http://localhost/api/contracts", { method: "POST", headers: { cookie }, body: form }));
   assert.equal(uploadRes.status, 201);
   const uploadPayload = await uploadRes.json();
   assert.equal(uploadPayload.contract.previewClauses.length, 3);
@@ -589,7 +605,7 @@ test("DELETE /api/contracts/[id] rejects locked (submitted) contracts with 409 w
   );
   for (const finding of pendingHigh) {
     const findingCtx = { params: Promise.resolve({ id: "cr1", findingId: finding.id }) };
-    assert.equal((await decide(request("PATCH", { status: "ignored" }), findingCtx)).status, 200);
+    assert.equal((await decide(request("PATCH", { status: "ignored", ignoreReason: "已取得例外批准" }), findingCtx)).status, 200);
   }
   const finalized = await finalize(request("POST", { action: "confirm_lock" }), cr1Ctx);
   assert.equal(finalized.status, 200);
@@ -646,7 +662,7 @@ test("newly uploaded contracts start unreviewed and become reviewed after Playbo
   const beforeItem = beforeList.find((item: { id: string }) => item.id === contract.id);
   assert.equal(beforeItem.reviewStats.reviewed, false);
 
-  const beforeBoot = (await (await bootstrap()).json()).contracts;
+  const beforeBoot = (await (await bootstrap(request("GET"))).json()).contracts;
   const beforeBootItem = beforeBoot.find((item: { id: string }) => item.id === contract.id);
   assert.equal(beforeBootItem.reviewStats.reviewed, false);
 
@@ -658,7 +674,7 @@ test("newly uploaded contracts start unreviewed and become reviewed after Playbo
   assert.equal(afterItem.reviewStats.reviewed, true);
   assert.equal(afterItem.currentVersionLabel, "v1.0");
 
-  const afterBoot = (await (await bootstrap()).json()).contracts;
+  const afterBoot = (await (await bootstrap(request("GET"))).json()).contracts;
   const afterBootItem = afterBoot.find((item: { id: string }) => item.id === contract.id);
   assert.equal(afterBootItem.reviewStats.reviewed, true);
   assert.equal(afterBootItem.currentVersionLabel, "v1.0");
@@ -754,7 +770,7 @@ test("rich formatting preserves human decisions on unchanged text", async () => 
   const { version, findings } = await detail();
   const onClause = (item: { clauseUid: string }) => item.clauseUid === "c14";
   const findingId = findings.find(onClause).id;
-  const decision = await PATCH(request("PATCH", { status: "ignored", baseVersionId: version.id }),
+  const decision = await PATCH(request("PATCH", { status: "ignored", ignoreReason: "已取得例外批准", baseVersionId: version.id }),
     { params: Promise.resolve({ id: "cr1", findingId }) });
   assert.equal(decision.status, 200);
   const { clauseUid, body } = version.clauses.find(onClause);
@@ -762,7 +778,13 @@ test("rich formatting preserves human decisions on unchanged text", async () => 
     baseVersionId: version.id, changes: [{ clauseUid, body, richHtml: "<p>" + body + "</p>" }],
   }), ctx);
   assert.equal(edit.status, 200);
-  assert.equal((await detail()).findings.find(onClause).status, "ignored");
+  const stored = await detail();
+  assert.equal(stored.findings.find(onClause).status, "ignored");
+  assert.equal(stored.findings.find(onClause).ignoreReason, "已取得例外批准");
+  assert.equal(stored.contract.reviewedVersionId, stored.version.id);
+  assert.equal((await POST(request("POST", {
+    baseVersionId: stored.version.id, changes: [{ clauseUid, body, richHtml: "<p>另一份正文</p>" }],
+  }), ctx)).status, 422);
 });
 
 test("rich manual edit exports clean DOCX and AI replacement drops prior formatting", async () => {
@@ -782,9 +804,17 @@ test("rich manual edit exports clean DOCX and AI replacement drops prior formatt
   assert.equal(saved.clauses[12].richHtml, richHtml);
   const file = await download(request("GET", undefined, "http://localhost/api?format=docx-clean"), ctx);
   assert.equal(file.status, 200);
-  const { value } = await extractRawText({ buffer: Buffer.from(await file.arrayBuffer()) });
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const { value } = await extractRawText({ buffer });
+  assert.ok((await (await import("mammoth")).convertToHtml({ buffer })).value.includes("<strong>" + body + "</strong>"));
   assert.ok(value.includes(body));
   assert.doesNotMatch(value, /<strong>/);
+  const redline = await download(request("GET", undefined, "http://localhost/api?format=docx-redline"), ctx);
+  const marked = (await (await import("mammoth")).convertToHtml({ buffer: Buffer.from(await redline.arrayBuffer()) },
+    { styleMap: ["strike => s", "u => u"] })).value;
+  assert.match(marked, /<strong>/);
+  assert.match(marked, /<s>/);
+  assert.match(marked, /<u>/);
   const ai = await POST(request("POST", {
     mode: "ai", baseVersionId: saved.id, clauseUids: ["c13"],
     instruction: "请修改第十三条：将「特快专递」改为「挂号信」",
@@ -803,7 +833,7 @@ test("domain-scoped caches stay coherent across writes and engineMode switches",
   const { searchKnowledge } = await import("../src/lib/ai/retrieval");
 
   // Warm bootstrap and retrieval caches
-  const b1 = await (await getBootstrap()).json();
+  const b1 = await (await getBootstrap(request("GET"))).json();
   assert.equal(b1.engineMode, "offline_demo");
   assert.equal(b1.preferences.name, "Olivia");
   assert.equal(searchKnowledge("星云锚点词", 3).some(c => c.excerpt.includes("星云锚点词")), false);
@@ -811,7 +841,7 @@ test("domain-scoped caches stay coherent across writes and engineMode switches",
   // Toggle DEEPSEEK_API_KEY without touching SQLite
   process.env.DEEPSEEK_API_KEY = "sk-cache-check";
   t.after(() => { delete process.env.DEEPSEEK_API_KEY; });
-  const b2 = await (await getBootstrap()).json();
+  const b2 = await (await getBootstrap(request("GET"))).json();
   assert.equal(b2.engineMode, "live_llm");
 
   // Mutate KB document -> retrieval & bootstrap must reflect immediately
@@ -825,7 +855,7 @@ test("domain-scoped caches stay coherent across writes and engineMode switches",
   // Mutate preferences -> bootstrap must reflect immediately
   const patched = await prefs.PATCH(request("PATCH", { name: "林清" }));
   assert.equal(patched.status, 200);
-  const b3 = await (await getBootstrap()).json();
+  const b3 = await (await getBootstrap(request("GET"))).json();
   assert.equal(b3.preferences.name, "林清");
 });
 
@@ -910,9 +940,9 @@ test("cached domain objects are immutable, rollback-safe, FTS-coherent, and exac
   assert.equal(contractDetail(targetId).version.summary, "SQL_INSERT_OR_REPLACE");
 
   // 4. P3-01: Empty versionId query param does not collide with omitted versionId in cache key
-  const status1 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId="), context("cr1"))).status;
-  const status2 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1"), context("cr1"))).status;
-  const status3 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId="), context("cr1"))).status;
+  const status1 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId=", { headers: { cookie } }), context("cr1"))).status;
+  const status2 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1", { headers: { cookie } }), context("cr1"))).status;
+  const status3 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId=", { headers: { cookie } }), context("cr1"))).status;
   assert.deepEqual([status1, status2, status3], [404, 200, 404]);
 
   // 5. P2-03: In-memory BM25 matches SQLite FTS5 ranking and invalidates on raw/mixed FTS deletes
@@ -928,4 +958,193 @@ test("cached domain objects are immutable, rollback-safe, FTS-coherent, and exac
   // Mixed write: raw FTS delete + unrelated preferences update in same step
   db.exec("DELETE FROM kb_chunks_fts; UPDATE user_preferences SET data = json_set(data, '$.name', 'MixedWrite')");
   assert.deepEqual(hitTestKnowledge("one two", { rerank: false }).chunks, []);
+});
+
+test("analysis binds amounts, deadlines, renewal and missing topics to a read-only snapshot", async () => {
+  const { POST: create } = await import("../src/app/api/contracts/route");
+  const { POST: analyze } = await import("../src/app/api/contracts/[id]/analysis/route");
+  const { contractDetail } = await import("../src/lib/domain/contracts");
+  const text = [
+    "第一条 金额", "合同总金额为 100 万元。付款期限为30日。合同自动续约。",
+    "第二条 首付", "首付款60万元。付款期限为60天。",
+    "第三条 尾款", "尾款为500,000元。合同不自动续约。服务可用率99.9%。",
+  ].join("\n");
+  const { contract, version } = await (await create(request("POST", { title: "核对样本", category: "saas", text }))).json();
+  const ctx = context(contract.id);
+  const before = contractDetail(contract.id);
+  const result = await analyze(request("POST", { versionId: version.id }), ctx);
+  assert.equal(result.status, 200);
+  const data = await result.json();
+  assert.equal(data.enhanced, false);
+  assert.equal(data.conflicts.length, 3);
+  assert.match(data.conflicts[0].value, /100,000 元/);
+  assert.equal(data.conflicts[0].sources.length, 3);
+  for (const item of [...data.fields, ...data.conflicts]) {
+    for (const q of item.sources) assert.ok(before.version.clauses.find(c => c.clauseUid === q.clauseUid)?.body.includes(q.originalExcerpt));
+  }
+  assert.ok(data.checklist.find((v: { label: string }) => v.label === "服务可用性").source);
+  assert.equal(data.checklist.find((v: { label: string }) => v.label === "数据退出").source, undefined);
+  assert.deepEqual(contractDetail(contract.id), before);
+  assert.equal((await analyze(request("POST", { versionId: "cr1-v1.2" }), ctx)).status, 404);
+  assert.equal((await analyze(request("POST", {}), ctx)).status, 400);
+});
+
+test("analysis distinguishes business days, exact decimal installments, empty evidence and category scopes", async () => {
+  const { analyzeContract } = await import("../src/lib/domain/analysis");
+  const { contractDetail } = await import("../src/lib/domain/contracts");
+  const { contract, version } = contractDetail("cr2");
+  const body = "合同总价为0.30元。首付款0.10元。尾款0.20元。付款期限3个工作日。付款期限5天。";
+  const result = analyzeContract(contract, { ...version, clauses: [{ ...version.clauses[0], body }] });
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(result.fields.find(f => f.label === "续约")?.value, "未识别");
+  assert.ok(result.checklist.some(c => c.label === "转委托"));
+  assert.ok(!result.checklist.some(c => c.label === "质保"));
+});
+
+test("semantic analysis requires explicit opt-in, validates quotations twice and never mutates a contract", async t => {
+  const { POST } = await import("../src/app/api/contracts/[id]/analysis/route");
+  const { contractDetail } = await import("../src/lib/domain/contracts");
+  const before = contractDetail("cr2");
+  const [a, b] = before.version.clauses;
+  process.env.DEEPSEEK_API_KEY = "stub";
+  t.after(() => { delete process.env.DEEPSEEK_API_KEY; });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    const sources = [a, b].map(c => ({ clauseUid: c.clauseUid, originalExcerpt: calls === 2 ? c.body : "伪造引文" }));
+    const content = JSON.stringify({ fields: [], topics: [], conflicts: [{ label: "处理范围", value: "核对两处处理约定", sources }] });
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const call = (semantic: boolean) => POST(request("POST", { versionId: before.version.id, semantic }), context("cr2"));
+  assert.equal((await call(false)).status, 200);
+  assert.equal(calls, 0);
+  const data = await (await call(true)).json();
+  assert.equal(calls, 2);
+  assert.equal(data.enhanced, true);
+  assert.ok(data.conflicts.at(-1).label.includes("AI 提示"));
+  assert.equal((await call(true)).status, 502);
+  assert.equal(calls, 4);
+  assert.deepEqual(contractDetail("cr2"), before);
+});
+
+test("rich Word blocks retain paragraph alignment, entities, marks and nested list order", async () => {
+  const { richBlocks, richBody } = await import("../src/lib/documents/rich-blocks");
+  const input = '<p style="text-align: center"><strong>A &amp; B</strong><br><em><u>C</u></em></p><ol><li><p>一</p><ul><li><p>子项</p></li></ul></li><li><p>二</p></li></ol>';
+  const blocks = richBlocks(input);
+  assert.equal(richBody(input), "A & B\nC\n一\n子项\n二");
+  assert.equal(blocks[0].alignment, "center");
+  assert.equal(blocks[0].spans[2].italics, true);
+  assert.equal(blocks[0].spans[2].underline, true);
+  assert.deepEqual(blocks.map(b => b.prefix), ["", "1. ", "• ", "2. "]);
+});
+
+test("party names, percentage schedules and reversed dates are checked independently", async () => {
+  const { analyzeContract } = await import("../src/lib/domain/analysis");
+  const { contractDetail } = await import("../src/lib/domain/contracts");
+  const { contract, version } = contractDetail("cr3");
+  const samples = ["甲方（采购方）：甲公司。首付款为合同总价的45.50%。", "甲方：乙公司。尾款60%。自2027年3月1日至2027年2月1日。"];
+  const result = analyzeContract(contract, { ...version, clauses: samples.map((body, i) => ({ ...version.clauses[i], body })) });
+  assert.equal(result.conflicts.length, 3);
+  assert.ok(result.conflicts.some(c => c.value.includes("105.5%")));
+  assert.ok(result.conflicts.some(c => c.label.includes("日期倒置")));
+  assert.deepEqual(result.fields[0].sources.map(s => s.clauseUid), version.clauses.slice(0, 2).map(c => c.clauseUid));
+});
+
+test("zero findings never substitute for current-version review under the contract stance", async () => {
+  const { POST: create } = await import("../src/app/api/contracts/route");
+  const { POST: review } = await import("../src/app/api/contracts/[id]/review/route");
+  const { POST: finalize } = await import("../src/app/api/contracts/[id]/finalize/route");
+  const { POST: revise } = await import("../src/app/api/contracts/[id]/revise/route");
+  const { contractDetail } = await import("../src/lib/domain/contracts");
+  const { contract, version } = await (await create(request("POST", {
+    title: "空风险样本", text: "第一条 通知\n双方书面确认。", category: "saas", stance: "甲方",
+  }))).json();
+  const ctx = context(contract.id);
+  const lock = (baseVersionId: string) => finalize(request("POST", { action: "confirm_lock", baseVersionId }), ctx);
+  assert.equal((await lock(version.id)).status, 422);
+  assert.equal((await review(request("POST", { stance: "乙方" }), ctx)).status, 200);
+  assert.equal((await lock(version.id)).status, 422);
+  assert.equal((await review(request("POST", {}), ctx)).status, 200);
+  const changes = [{ clauseUid: version.clauses[0].clauseUid, body: "双方通过邮件确认。" }];
+  assert.equal((await revise(request("POST", { baseVersionId: version.id, changes }), ctx)).status, 200);
+  const current = contractDetail(contract.id);
+  assert.equal(current.findings.length, 0);
+  assert.equal((await lock(version.id)).status, 409);
+  assert.equal((await lock(current.version.id)).status, 422);
+  assert.equal((await review(request("POST", {}), ctx)).status, 200);
+  assert.equal((await lock(current.version.id)).status, 200);
+});
+
+test("private records, grants, invitation replay, roles and session revocation", async () => {
+  const auth = await import("../src/app/api/auth/route");
+  const account = await import("../src/app/api/account/route");
+  const bootstrap = await import("../src/app/api/bootstrap/route");
+  const contracts = await import("../src/app/api/contracts/[id]/route");
+  const finalize = await import("../src/app/api/contracts/[id]/finalize/route");
+  const chat = await import("../src/app/api/conversations/route");
+  const kb = await import("../src/app/api/kb/route");
+  const admin = cookie;
+  cookie = "";
+  assert.equal((await bootstrap.GET(request("GET"))).status, 401);
+  cookie = admin;
+  const original = await (await bootstrap.GET(request("GET"))).json();
+  const command = (payload: object) => account.POST(request("POST", payload));
+  const { code } = await (await command({ action: "invite", role: "staff" })).json();
+  const register = (login: string) => auth.POST(request("POST", {
+    action: "join", login, name: "成员", password: "temporary-test", code
+  }, undefined, { cookie: "" }));
+  const joined = await register("employee");
+  assert.equal(joined.status, 200);
+  assert.equal((await register("replay")).status, 403);
+  const staff = joined.headers.get("set-cookie")!.split(";")[0];
+  cookie = staff;
+  const member = await (await bootstrap.GET(request("GET"))).json();
+  assert.deepEqual([member.contracts, member.conversations, member.savedTurns], [[], [], []]);
+  assert.equal(member.kbs.length, original.kbs.length);
+  assert.equal((await command({ action: "invite", role: "admin" })).status, 403);
+  assert.equal((await kb.POST(request("POST", {}, undefined, { "x-echoai-admin-mode": "true" }))).status, 403);
+  const detail = () => contracts.GET(request("GET"), context("cr1"));
+  assert.equal((await detail()).status, 404);
+  assert.equal((await chat.POST(request("POST", { contractId: "cr1" }))).status, 404);
+  const { uid } = await (await auth.GET(request("GET"))).json();
+  cookie = admin;
+  const grant = (allow: boolean) => command({ action: "grant", id: uid, contract: "cr1", allow });
+  assert.equal((await grant(true)).status, 200);
+  cookie = staff;
+  assert.equal((await detail()).status, 200);
+  assert.equal((await finalize.POST(request("POST", { action: "confirm_lock" }), context("cr1"))).status, 403);
+  assert.equal((await chat.POST(request("POST", { contractId: "cr1" }))).status, 201);
+  cookie = admin;
+  assert.equal((await (await bootstrap.GET(request("GET"))).json()).conversations.length, original.conversations.length);
+  assert.equal((await grant(false)).status, 200);
+  cookie = staff;
+  assert.equal((await detail()).status, 404);
+  cookie = admin;
+  assert.equal((await command({ action: "reset", id: uid, password: "changed-test" })).status, 200);
+  cookie = staff;
+  assert.equal((await bootstrap.GET(request("GET"))).status, 401);
+  const login = await auth.POST(request("POST", { action: "login", login: "employee", password: "changed-test", remember: true }));
+  assert.match(login.headers.get("set-cookie")!, /Max-Age=604800/);
+  cookie = login.headers.get("set-cookie")!.split(";")[0];
+  await auth.POST(request("POST", { action: "logout" }));
+  assert.equal((await bootstrap.GET(request("GET"))).status, 401);
+});
+
+test("demo workspaces are independent and offline even when a model is configured", async t => {
+  const auth = await import("../src/app/api/auth/route");
+  const bootstrap = await import("../src/app/api/bootstrap/route");
+  const prefs = await import("../src/app/api/preferences/route");
+  const demo = async () => (await auth.POST(request("POST", { action: "demo" }, undefined, { cookie: "" })))
+    .headers.get("set-cookie")!.split(";")[0];
+  process.env.DEEPSEEK_API_KEY = "test-only";
+  t.after(() => { delete process.env.DEEPSEEK_API_KEY; });
+  const first = await demo();
+  cookie = first;
+  await prefs.PATCH(request("PATCH", { name: "临时访客" }));
+  cookie = await demo();
+  const data = await (await bootstrap.GET(request("GET"))).json();
+  assert.equal(data.engineMode, "offline_demo");
+  assert.notEqual(data.preferences.name, "临时访客");
+  cookie = first;
+  assert.equal((await (await bootstrap.GET(request("GET"))).json()).preferences.name, "临时访客");
 });

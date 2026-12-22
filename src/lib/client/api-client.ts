@@ -1,3 +1,4 @@
+import { workspaceFetch } from "./session";
 import type {
   AuditEventRecord,
   CitationItem,
@@ -18,6 +19,8 @@ import type {
   Stance,
   UserPreferences,
 } from "@/lib/types";
+
+export type AnalysisResponse = import("@/lib/domain/analysis").ContractAnalysis & { available: boolean; enhanced: boolean };
 
 export class ApiError extends Error {
   status: number;
@@ -146,7 +149,7 @@ async function requestJson<T>(
   init?: RequestInit,
   fallbackError = "请求失败"
 ): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await workspaceFetch(url, init);
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const message =
@@ -159,6 +162,12 @@ async function requestJson<T>(
 export const apiClient = {
   getBootstrap(): Promise<BootstrapResponse> {
     return requestJson<BootstrapResponse>("/api/bootstrap", undefined, "加载工作台数据失败");
+  },
+
+  analyzeContract(contractId: string, versionId: string, semantic = false) {
+    return requestJson<AnalysisResponse>(`/api/contracts/${contractId}/analysis`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ versionId, semantic }),
+    }, "合同分析失败");
   },
 
   getContractDetail(contractId: string, versionId?: string): Promise<ContractDetailResponse> {
@@ -241,6 +250,7 @@ export const apiClient = {
     contractId: string,
     findingId: string,
     payload: {
+      ignoreReason?: string;
       status: "accepted" | "ignored";
       applySuggestion: boolean;
       baseVersionId: string;
@@ -265,7 +275,7 @@ export const apiClient = {
     const url = `/api/contracts/${contractId}/export?format=${encodeURIComponent(
       format
     )}&versionId=${encodeURIComponent(versionId)}`;
-    const res = await fetch(url);
+    const res = await workspaceFetch(url);
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       const message = typeof data.error === "string" && data.error ? data.error : "导出失败";
@@ -325,7 +335,7 @@ export const apiClient = {
       body.baseVersionId = payload.baseVersionId;
     }
 
-    const res = await fetch(`/api/conversations/${convId}/messages`, {
+    const res = await workspaceFetch(`/api/conversations/${convId}/messages`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

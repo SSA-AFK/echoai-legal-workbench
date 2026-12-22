@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start -p 3001",
     "typecheck": "tsc --noEmit",
+    "test:browser": "node tests/browser.mjs",
     "test": "tsx --test tests/api-and-rules.test.ts",
     "db:seed": "tsx scripts/seed-db.ts",
     "eval": "tsx evals/run-eval.ts",
@@ -37,6 +38,7 @@
     "@types/pdf-parse": "^1.1.4",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "playwright-core": "^1.66.1",
     "tailwindcss": "^4.1.8",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"

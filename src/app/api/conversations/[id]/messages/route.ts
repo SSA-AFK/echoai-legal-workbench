@@ -1,3 +1,4 @@
+import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { applyChanges, contractById } from "@/lib/domain/contracts";
 import { conversationById, insertMessage, recentMessagesFor } from "@/lib/domain/conversations";
@@ -5,7 +6,7 @@ import { prepareCached } from "@/lib/db/cache";
 import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond, type RouteContext } from "@/lib/http";
 import { persistReview } from "@/lib/domain/review";
-import { runLegalAgentTurn, type LegalAgentTurnResult } from "@/lib/ai/legal-skills";
+import { runLegalAgentTurn, type LegalAgentTurnResult } from "@/lib/application/legal-skills";
 import { encode, id, now } from "@/lib/db/store";
 import type { ContractRecord, MessageRecord } from "@/lib/types";
 
@@ -74,7 +75,7 @@ function commitTurn(
   });
 }
 
-export function POST(request: Request, context: RouteContext): Promise<Response> {
+function handlePOST(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
     const started = performance.now();
     const { id: conversationId } = await context.params;
@@ -137,3 +138,5 @@ export function POST(request: Request, context: RouteContext): Promise<Response>
     });
   });
 }
+
+export const POST = protect("chat", handlePOST);
