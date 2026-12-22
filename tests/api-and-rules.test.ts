@@ -1100,7 +1100,7 @@ test("private records, grants, invitation replay, roles and session revocation",
   cookie = staff;
   const member = await (await bootstrap.GET(request("GET"))).json();
   assert.deepEqual([member.contracts, member.conversations, member.savedTurns], [[], [], []]);
-  assert.equal(member.kbs.length, original.kbs.length);
+  assert.deepEqual(member.kbs.map((k: { id: string }) => k.id), ["kb2", "kb4"]);
   assert.equal((await command({ action: "invite", role: "admin" })).status, 403);
   assert.equal((await kb.POST(request("POST", {}, undefined, { "x-echoai-admin-mode": "true" }))).status, 403);
   const detail = () => contracts.GET(request("GET"), context("cr1"));
@@ -1147,4 +1147,222 @@ test("demo workspaces are independent and offline even when a model is configure
   assert.notEqual(data.preferences.name, "临时访客");
   cookie = first;
   assert.equal((await (await bootstrap.GET(request("GET"))).json()).preferences.name, "临时访客");
+});
+
+test("P0 governance: legal maintains KB/Playbook, staff RAG is filtered by visibleRoles, viewer is read-only, and high-risk ignoreReason is audited", async () => {
+  const auth = await import("../src/app/api/auth/route");
+  const account = await import("../src/app/api/account/route");
+  const bootstrap = await import("../src/app/api/bootstrap/route");
+  const kb = await import("../src/app/api/kb/route");
+  const kbItem = await import("../src/app/api/kb/[id]/route");
+  const kbQa = await import("../src/app/api/kb/qa/route");
+  const kbQaItem = await import("../src/app/api/kb/qa/[id]/route");
+  const hitTest = await import("../src/app/api/kb/hit-test/route");
+  const playbook = await import("../src/app/api/playbook/route");
+  const playbookItem = await import("../src/app/api/playbook/[id]/route");
+  const contractRoute = await import("../src/app/api/contracts/[id]/route");
+  const reviseRoute = await import("../src/app/api/contracts/[id]/revise/route");
+  const reviewRoute = await import("../src/app/api/contracts/[id]/review/route");
+  const findingRoute = await import("../src/app/api/contracts/[id]/findings/[findingId]/route");
+  const finalizeRoute = await import("../src/app/api/contracts/[id]/finalize/route");
+  const exportRoute = await import("../src/app/api/contracts/[id]/export/route");
+  const analysisRoute = await import("../src/app/api/contracts/[id]/analysis/route");
+  const convRoute = await import("../src/app/api/conversations/route");
+  const msgRoute = await import("../src/app/api/conversations/[id]/messages/route");
+  const { getDb } = await import("../src/lib/db/client");
+
+  const adminCookie = cookie;
+  const maintainHeaders = { "x-echoai-admin-mode": "true" };
+
+  // Create a legal user and a staff user
+  const inviteAndJoin = async (role: "legal" | "staff", login: string, name: string) => {
+    cookie = adminCookie;
+    const { code } = await (await account.POST(request("POST", { action: "invite", role }))).json();
+    const joined = await auth.POST(request("POST", { action: "join", login, name, password: "p0-test-password", code }, undefined, { cookie: "" }));
+    assert.equal(joined.status, 200);
+    const userCookie = joined.headers.get("set-cookie")!.split(";")[0];
+    cookie = userCookie;
+    const { uid } = await (await auth.GET(request("GET"))).json();
+    return { cookie: userCookie, uid: String(uid) };
+  };
+
+  const legal = await inviteAndJoin("legal", "legal_user", "法务甲");
+  const staff = await inviteAndJoin("staff", "staff_user", "员工乙");
+
+  // 1. Legal maintains KB & Playbook in maintenance view, but cannot manage enterprise accounts
+  cookie = legal.cookie;
+  assert.equal((await account.POST(request("POST", { action: "invite", role: "staff" }))).status, 403);
+  const secretDoc = { kbId: "kb3", title: "内部数据跨境加密红线", content: "星云密匙仅限内部法务在数据出境评估中使用。" };
+  const publicDoc = { kbId: "kb2", title: "通用采购模板说明", content: "晴空验收单适用于标准采购合同交付验收。" };
+  assert.equal((await kb.POST(request("POST", secretDoc))).status, 403);
+  const createdSecret = await kb.POST(request("POST", secretDoc, undefined, maintainHeaders));
+  assert.equal(createdSecret.status, 201);
+  const secretDocId = (await createdSecret.json()).document.id;
+  const createdPublic = await kb.POST(request("POST", publicDoc, undefined, maintainHeaders));
+  assert.equal(createdPublic.status, 201);
+  const publicDocId = (await createdPublic.json()).document.id;
+
+  const createdQa = await kbQa.POST(request("POST", {
+    kbId: "kb3", category: "dpa", question: "星云密匙如何审批？", answer: "星云密匙需法务总监书面批准。", status: "approved",
+  }, undefined, maintainHeaders));
+  assert.equal(createdQa.status, 201);
+  const qaId = (await createdQa.json()).qaEntry.id;
+  assert.equal((await kbQaItem.PATCH(request("PATCH", { status: "approved" }, undefined, maintainHeaders), context(qaId))).status, 200);
+  assert.equal((await hitTest.POST(request("POST", { query: "星云密匙" }, undefined, maintainHeaders))).status, 200);
+
+  const createdRule = await playbook.POST(request("POST", {
+    kbId: "kb3", category: "dpa", stance: "甲方", dimension: "星云密匙条款", riskLevel: "high",
+    standardPosition: "必须加密", fallbackPosition: "书面例外", hardStop: "禁止明文",
+    triggerKeywords: ["星云密匙"], recommendedClause: "应采用加密传输。",
+  }, undefined, maintainHeaders));
+  assert.equal(createdRule.status, 201);
+  const ruleId = (await createdRule.json()).rule.id;
+  assert.equal((await playbookItem.DELETE(request("DELETE", undefined, undefined, maintainHeaders), context(ruleId))).status, 204);
+
+  // Warm retrieval queryCache as admin/legal first
+  const legalSearch = await (await kb.GET(request("GET", undefined, "http://localhost/api/kb?q=" + encodeURIComponent("星云密匙")))).json();
+  assert.ok(legalSearch.chunks.some((c: { id: string }) => c.id.startsWith(secretDocId) || c.id === qaId));
+
+  // 2. Staff sees only staff-visible KBs, and RAG search / chat tool / QA submit are filtered
+  cookie = staff.cookie;
+  const staffBoot = await (await bootstrap.GET(request("GET"))).json();
+  assert.deepEqual(staffBoot.kbs.map((k: { id: string }) => k.id), ["kb2", "kb4"]);
+  assert.ok(staffBoot.playbookRules.every((r: { kbId: string }) => r.kbId === "kb2" || r.kbId === "kb4"));
+  const staffPlaybook = await (await playbook.GET(request("GET"))).json();
+  assert.ok(staffPlaybook.playbookRules.every((r: { kbId: string }) => r.kbId === "kb2" || r.kbId === "kb4"));
+  assert.equal(staffPlaybook.playbookRules.length, staffBoot.playbookRules.length);
+  assert.ok(!staffBoot.qaEntries.some((q: { id: string }) => q.id === qaId));
+  const staffKbSearchSecret = await (await kb.GET(request("GET", undefined, "http://localhost/api/kb?q=" + encodeURIComponent("星云密匙")))).json();
+  assert.equal(staffKbSearchSecret.chunks.length, 0);
+  const staffKbSearchPublic = await (await kb.GET(request("GET", undefined, "http://localhost/api/kb?q=" + encodeURIComponent("晴空验收单")))).json();
+  assert.ok(staffKbSearchPublic.chunks.some((c: { id: string }) => c.id.startsWith(publicDocId)));
+  assert.equal((await kbQa.POST(request("POST", { kbId: "kb3", question: "越权提问", answer: "越权回答" }))).status, 403);
+
+  const staffConv = await (await convRoute.POST(request("POST", { title: "员工咨询", contractId: null }))).json();
+  const staffChatSecret = await (await msgRoute.POST(request("POST", { content: "请问星云密匙如何审批？" }), context(staffConv.conversation.id))).json();
+  assert.ok(!staffChatSecret.message.citations.some((c: { id: string }) => c.id.startsWith(secretDocId) || c.id === qaId));
+  const staffChatUnique = await (await msgRoute.POST(request("POST", { content: "星云密匙" }), context(staffConv.conversation.id))).json();
+  assert.equal(staffChatUnique.message.citations.length, 0);
+
+  // Legal opens kb3 to staff -> staff immediately sees kb3 in bootstrap and search
+  cookie = legal.cookie;
+  assert.equal((await kb.PATCH(request("PATCH", { kbId: "kb3", visibleRoles: ["admin", "legal", "staff"] }, undefined, maintainHeaders))).status, 200);
+  cookie = staff.cookie;
+  const staffSearchAfterOpen = await (await kb.GET(request("GET", undefined, "http://localhost/api/kb?q=" + encodeURIComponent("星云密匙")))).json();
+  assert.ok(staffSearchAfterOpen.chunks.length > 0);
+
+  // Restore kb3 visibility and clean up doc/qa
+  cookie = legal.cookie;
+  assert.equal((await kb.PATCH(request("PATCH", { kbId: "kb3", visibleRoles: ["admin", "legal"] }, undefined, maintainHeaders))).status, 200);
+  assert.equal((await kbItem.DELETE(request("DELETE", undefined, undefined, maintainHeaders), context(secretDocId))).status, 204);
+  assert.equal((await kbQaItem.DELETE(request("DELETE", undefined, undefined, maintainHeaders), context(qaId))).status, 200);
+
+  // 3. Three-tier contract collaborator permissions: viewer -> editor -> none
+  cookie = adminCookie;
+  assert.equal((await account.POST(request("POST", { action: "grant", id: legal.uid, contract: "cr1", level: "viewer" }))).status, 200);
+  const acctData = await (await account.GET(request("GET"))).json();
+  assert.ok(acctData.grants.some((g: { uid: string; contract: string; level: string }) => g.uid === legal.uid && g.contract === "cr1" && g.level === "viewer"));
+
+  cookie = legal.cookie;
+  const viewerDetail = await contractRoute.GET(request("GET"), context("cr1"));
+  assert.equal(viewerDetail.status, 200);
+  const cr1Data = await viewerDetail.json();
+  const highFinding = cr1Data.findings.find((f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending");
+  assert.ok(highFinding);
+  assert.equal((await exportRoute.GET(request("GET", undefined, "http://localhost/api?format=docx-clean"), context("cr1"))).status, 200);
+  assert.equal((await analysisRoute.POST(request("POST", { versionId: cr1Data.version.id }), context("cr1"))).status, 200);
+
+  // Viewer is blocked on all mutating / review / finalize / delete / AI-mutate chat operations
+  assert.equal((await reviseRoute.POST(request("POST", { baseVersionId: cr1Data.version.id, changes: [{ clauseUid: "c1", body: "越权修改" }] }), context("cr1"))).status, 403);
+  assert.equal((await reviseRoute.POST(request("POST", { baseVersionId: cr1Data.version.id, instruction: "修改第一条" }), context("cr1"))).status, 403);
+  assert.equal((await findingRoute.PATCH(request("PATCH", { status: "ignored", ignoreReason: "只读尝试" }), { params: Promise.resolve({ id: "cr1", findingId: highFinding.id }) })).status, 403);
+  assert.equal((await reviewRoute.POST(request("POST", {}), context("cr1"))).status, 403);
+  assert.equal((await finalizeRoute.POST(request("POST", { action: "save_draft" }), context("cr1"))).status, 403);
+  assert.equal((await finalizeRoute.POST(request("POST", { action: "confirm_lock" }), context("cr1"))).status, 403);
+  assert.equal((await contractRoute.DELETE(request("DELETE"), context("cr1"))).status, 403);
+
+  const viewerConv = await (await convRoute.POST(request("POST", { title: "只读会话", contractId: "cr1" }))).json();
+  assert.equal((await msgRoute.POST(request("POST", { content: "SLA 是什么？" }), context(viewerConv.conversation.id))).status, 200);
+  assert.equal((await msgRoute.POST(request("POST", { content: "请帮我按 Playbook 红线审查这份合同" }), context(viewerConv.conversation.id))).status, 403);
+  assert.equal((await msgRoute.POST(request("POST", { content: "请修改第十三条：将「特快专递」改为「挂号信」", baseVersionId: cr1Data.version.id }), context(viewerConv.conversation.id))).status, 403);
+
+  // Upgrade legal to editor: can edit, review, ignore high risk (with mandatory reason), and finalize, but still cannot delete or grant
+  cookie = adminCookie;
+  assert.equal((await account.POST(request("POST", { action: "grant", id: legal.uid, contract: "cr1", level: "editor" }))).status, 200);
+
+  cookie = legal.cookie;
+  assert.equal((await contractRoute.DELETE(request("DELETE"), context("cr1"))).status, 403);
+  assert.equal((await account.POST(request("POST", { action: "grant", id: staff.uid, contract: "cr1", level: "viewer" }))).status, 403);
+
+  // 4. High-risk ignore reason enforcement + audit trail
+  const findingCtx = { params: Promise.resolve({ id: "cr1", findingId: highFinding.id }) };
+  assert.equal((await findingRoute.PATCH(request("PATCH", { status: "ignored" }), findingCtx)).status, 422);
+  assert.equal((await findingRoute.PATCH(request("PATCH", { status: "ignored", ignoreReason: "   " }), findingCtx)).status, 422);
+  const ignoredRes = await findingRoute.PATCH(request("PATCH", { status: "ignored", ignoreReason: "经商务与法务联合审批特批" }), findingCtx);
+  assert.equal(ignoredRes.status, 200);
+  const ignoredPayload = await ignoredRes.json();
+  assert.equal(ignoredPayload.finding.ignoreReason, "经商务与法务联合审批特批");
+
+  const auditRow = getDb().prepare("SELECT action, data FROM audit_events WHERE contract_id = ? AND action = 'finding_ignored' ORDER BY rowid DESC LIMIT 1").get("cr1") as { action: string; data: string };
+  assert.ok(auditRow);
+  const auditEvent = JSON.parse(auditRow.data);
+  assert.match(auditEvent.detail, /经商务与法务联合审批特批/);
+  assert.equal(JSON.parse(auditEvent.payloadJson).ignoreReason, "经商务与法务联合审批特批");
+
+  // Editor (legal) can now lock the contract
+  assert.equal((await finalizeRoute.POST(request("POST", { action: "confirm_lock" }), context("cr1"))).status, 200);
+
+  // Revoke access -> 404
+  cookie = adminCookie;
+  assert.equal((await account.POST(request("POST", { action: "grant", id: legal.uid, contract: "cr1", level: "none" }))).status, 200);
+  cookie = legal.cookie;
+  assert.equal((await contractRoute.GET(request("GET"), context("cr1"))).status, 404);
+});
+
+test("legacy SQLite workspaces auto-migrate access_rights.access_level and kb_libraries.visible_roles", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openWorkspace } = await import("../src/lib/db/client");
+
+  const dir = mkdtempSync(join(tmpdir(), "echoai-p0-migrate-"));
+  const dbPath = join(dir, "legacy.db");
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE kb_libraries(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      INSERT INTO kb_libraries VALUES ('kb1', '劳动合同与竞业限制'), ('kb2', '合同审查模板库');
+      CREATE TABLE contracts(id TEXT PRIMARY KEY, current_version_id TEXT NOT NULL, confirmed_version_id TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE accounts(uid TEXT PRIMARY KEY, login TEXT UNIQUE NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL, profile TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE access_rights(contract TEXT, uid TEXT, owner INTEGER NOT NULL, PRIMARY KEY(contract, uid));
+      INSERT INTO accounts VALUES ('u1', 'a', 'h', 'admin', '{}', 0), ('u2', 'b', 'h', 'staff', '{}', 0);
+      INSERT INTO contracts VALUES ('c1', 'v1', 'v1', '{}');
+      INSERT INTO access_rights VALUES ('c1', 'u1', 1), ('c1', 'u2', 0);
+      CREATE TABLE user_preferences(id INTEGER PRIMARY KEY CHECK(id = 1), data TEXT NOT NULL);
+      INSERT INTO user_preferences VALUES (1, '{"name":"Legacy"}');
+    `);
+    legacy.close();
+
+    const migrated = openWorkspace(dbPath);
+    try {
+      const levels = (migrated.prepare("SELECT uid, access_level FROM access_rights ORDER BY uid").all() as Array<{ uid: string; access_level: string }>)
+        .map(row => ({ uid: row.uid, access_level: row.access_level }));
+      assert.deepEqual(levels, [
+        { uid: "u1", access_level: "owner" },
+        { uid: "u2", access_level: "editor" },
+      ]);
+      const libs = migrated.prepare("SELECT id, visible_roles FROM kb_libraries ORDER BY id").all() as Array<{ id: string; visible_roles: string }>;
+      assert.deepEqual(JSON.parse(libs[0].visible_roles), ["admin", "legal"]);
+      assert.deepEqual(JSON.parse(libs[1].visible_roles), ["admin", "legal", "staff"]);
+      const { parseVisibleRoles } = await import("../src/lib/knowledge/libraries");
+      assert.deepEqual(parseVisibleRoles("bad-json", "kb2"), ["admin", "legal"]);
+      assert.deepEqual(parseVisibleRoles("{}", "kb2"), ["admin", "legal"]);
+      assert.deepEqual(parseVisibleRoles(JSON.stringify([["staff"]]), "kb2"), ["admin", "legal"]);
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

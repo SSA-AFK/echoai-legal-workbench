@@ -229,7 +229,7 @@ export function AboutExperience({ loginHref }: { loginHref: string }) {
           </p>
 
           <div className={s.heroActions}>
-            <Link href={loginHref} className={s.heroPrimary}>
+            <Link href="/login?next=%2F%3Fview%3Dhome" className={s.heroPrimary}>
               步入 EchoAI 工作台
               <ArrowRight size={17} />
             </Link>

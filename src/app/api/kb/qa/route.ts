@@ -1,8 +1,8 @@
 import { current } from "@/lib/auth/context";
 import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
-import { readJson, respond } from "@/lib/http";
-import { libraryName, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/domain/knowledge";
+import { canMaintainKnowledge, readJson, respond } from "@/lib/http";
+import { assertLibraryVisible, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/domain/knowledge";
 import { audit, id, now, preferences } from "@/lib/db/store";
 import type { KbQaEntryRecord } from "@/lib/types";
 
@@ -15,16 +15,16 @@ function handleGET(_request: Request): Response {
 function handlePOST(request: Request): Promise<Response> {
   return respond(async () => {
     const input = await readJson(request, qaSubmitInput);
-    const isAdmin = current().role === "admin" && request.headers.get("x-echoai-admin-mode") === "true";
+    const canApprove = canMaintainKnowledge(current().role) && request.headers.get("x-echoai-admin-mode") === "true";
     const actor = preferences().name;
-    const status = isAdmin && input.status === "approved" ? "approved" : "pending";
+    const status = canApprove && input.status === "approved" ? "approved" : "pending";
     const timestamp = now();
 
     return transaction(getDb(), () => {
       const entry: KbQaEntryRecord = {
         id: id(),
         kbId: input.kbId,
-        kbName: libraryName(input.kbId),
+        kbName: assertLibraryVisible(input.kbId),
         category: input.category,
         question: input.question,
         answer: input.answer,

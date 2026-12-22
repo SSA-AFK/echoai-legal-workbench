@@ -44,4 +44,4 @@ function handlePATCH(request: Request, context: RouteContext<{ id: string; findi
   });
 }
 
-export const PATCH = protect("contract", handlePATCH);
+export const PATCH = protect("contract-edit", handlePATCH);

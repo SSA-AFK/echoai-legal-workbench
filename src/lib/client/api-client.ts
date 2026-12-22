@@ -37,6 +37,7 @@ export class ApiError extends Error {
 export interface KbLibraryItem {
   id: string;
   name: string;
+  visibleRoles?: Array<"admin" | "legal" | "staff">;
   documents: KbDocumentRecord[];
 }
 
@@ -440,6 +441,24 @@ export const apiClient = {
         body: JSON.stringify(payload),
       },
       "添加文档失败"
+    );
+  },
+
+  updateKbVisibility(
+    kbId: string,
+    visibleRoles: Array<"admin" | "legal" | "staff">
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      "/api/kb",
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...ADMIN_HEADER,
+        },
+        body: JSON.stringify({ kbId, visibleRoles }),
+      },
+      "更新知识库可见范围失败"
     );
   },
 

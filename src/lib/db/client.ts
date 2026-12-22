@@ -5,9 +5,14 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { invalidateDbCache } from "@/lib/db/cache";
 import { seedDb } from "@/lib/db/seed";
+import { libraries } from "@/lib/knowledge/libraries";
 
 const schema = `
-CREATE TABLE IF NOT EXISTS kb_libraries(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_libraries(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  visible_roles TEXT NOT NULL DEFAULT '["admin","legal","staff"]'
+);
 CREATE TABLE IF NOT EXISTS contracts(
   id TEXT PRIMARY KEY, current_version_id TEXT NOT NULL REFERENCES contract_versions(id) DEFERRABLE INITIALLY DEFERRED,
   confirmed_version_id TEXT NOT NULL REFERENCES contract_versions(id) DEFERRABLE INITIALLY DEFERRED, data TEXT NOT NULL
@@ -130,6 +135,18 @@ export function openWorkspace(path: string) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
     transaction(db, () => {
       db.exec(schema + accountSchema);
+      const kbCols = db.prepare("PRAGMA table_info(kb_libraries)").all() as Array<{ name: string }>;
+      if (!kbCols.some(col => col.name === "visible_roles")) {
+        db.exec(`ALTER TABLE kb_libraries ADD COLUMN visible_roles TEXT NOT NULL DEFAULT '["admin","legal","staff"]'`);
+        for (const lib of libraries) {
+          db.prepare("UPDATE kb_libraries SET visible_roles = ? WHERE id = ?").run(JSON.stringify(lib.visibleRoles), lib.id);
+        }
+      }
+      const accessCols = db.prepare("PRAGMA table_info(access_rights)").all() as Array<{ name: string }>;
+      if (!accessCols.some(col => col.name === "access_level")) {
+        db.exec(`ALTER TABLE access_rights ADD COLUMN access_level TEXT NOT NULL DEFAULT 'editor'`);
+        db.exec(`UPDATE access_rights SET access_level = CASE WHEN owner = 1 THEN 'owner' ELSE 'editor' END`);
+      }
       if (!db.prepare("SELECT id FROM user_preferences WHERE id = 1").get()) seedDb(db);
     });
     return db;

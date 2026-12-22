@@ -20,7 +20,13 @@ export function defaultPreferences(): UserPreferences {
 export function seedDb(db: DatabaseSync): void {
   const preferences = defaultPreferences();
   db.prepare("INSERT INTO user_preferences VALUES (1, ?)").run(encode(preferences));
-  for (const library of libraries) db.prepare("INSERT INTO kb_libraries VALUES (?, ?)").run(library.id, library.name);
+  for (const library of libraries) {
+    db.prepare("INSERT INTO kb_libraries(id, name, visible_roles) VALUES (?, ?, ?)").run(
+      library.id,
+      library.name,
+      JSON.stringify(library.visibleRoles)
+    );
+  }
   knowledge.forEach(([kbId, title, content], index) => {
     const doc: KbDocumentRecord = {
       id: `doc${index + 1}`, kbId, kbName: libraries.find(library => library.id === kbId)!.name,

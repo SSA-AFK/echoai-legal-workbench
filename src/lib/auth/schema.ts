@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS invitations(
 CREATE TABLE IF NOT EXISTS login_history(uid TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS access_rights(
   contract TEXT REFERENCES contracts(id) ON DELETE CASCADE, uid TEXT REFERENCES accounts(uid),
-  owner INTEGER NOT NULL, PRIMARY KEY(contract,uid)
+  owner INTEGER NOT NULL,
+  access_level TEXT NOT NULL DEFAULT 'editor' CHECK(access_level IN ('owner','editor','viewer')),
+  PRIMARY KEY(contract,uid)
 );
 CREATE TABLE IF NOT EXISTS private_chats(
   item TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, uid TEXT REFERENCES accounts(uid)

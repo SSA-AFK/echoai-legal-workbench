@@ -97,7 +97,7 @@ export function KnowledgeBaseView({
               <span>知识库</span>
             </h1>
             <p className="mt-1 text-[13px] leading-5 text-[#9ca3af]">
-              由管理员统一维护标准文档、红线规则与标准 QA 口径，法务在会话与合同审查中只读引用。
+              由管理员与法务统一维护标准文档、红线规则与标准 QA 口径，普通员工仅可查阅已向其开放的知识库。
             </p>
           </div>
 
@@ -111,7 +111,7 @@ export function KnowledgeBaseView({
             }`}
           >
             {adminMode ? <Unlock className="w-[14px] h-[14px]" /> : <Lock className="w-[14px] h-[14px]" />}
-            <span>{adminMode ? "管理员视图（可维护与调试）" : "法务只读视图 · 切换管理员"}</span>
+            <span>{adminMode ? "维护视图（可编辑与调试）" : "只读视图 · 切入维护视图"}</span>
           </button>}
         </header>
 

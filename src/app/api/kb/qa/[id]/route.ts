@@ -1,6 +1,6 @@
 import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
-import { readJson, requireAdmin, respond } from "@/lib/http";
+import { readJson, requireKnowledgeMaintainer, respond } from "@/lib/http";
 import { deleteQaEntry, libraryName, qaEntryById, qaPatchInput, writeQaEntry } from "@/lib/domain/knowledge";
 import { audit, now, preferences } from "@/lib/db/store";
 import type { KbQaEntryRecord } from "@/lib/types";
@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 
 function handlePATCH(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     const patch = await readJson(request, qaPatchInput);
     const actor = preferences().name;
@@ -38,7 +38,7 @@ function handlePATCH(request: Request, context: { params: Promise<{ id: string }
 
 function handleDELETE(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     return transaction(getDb(), () => {
       qaEntryById(id);

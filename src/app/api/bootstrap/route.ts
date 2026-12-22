@@ -1,9 +1,9 @@
 import { protect } from "@/lib/auth/guard";
 import { listContractSummaries } from "@/lib/domain/contracts";
 import { listConversations } from "@/lib/domain/conversations";
-import { listKnowledge, listQaEntries } from "@/lib/domain/knowledge";
+import { listKnowledge, listPlaybookRules, listQaEntries } from "@/lib/domain/knowledge";
 import { engineMode } from "@/lib/ai/llm";
-import { rows, preferences, savedTurns } from "@/lib/db/store";
+import { preferences, savedTurns } from "@/lib/db/store";
 
 export const runtime = "nodejs";
 
@@ -15,7 +15,7 @@ function handleGET(_request: Request): Response {
       contracts: listContractSummaries(),
       conversations: listConversations(),
       kbs: listKnowledge().kbs,
-      playbookRules: rows("SELECT data FROM playbook_rules ORDER BY rowid"),
+      playbookRules: listPlaybookRules(),
       qaEntries: listQaEntries(),
       savedTurns: savedTurns(),
       preferences: preferences(),

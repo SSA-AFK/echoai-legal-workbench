@@ -71,6 +71,24 @@ export function KbDocumentsTab({
     }
   };
 
+  const handleToggleStaffVisible = async (kb: KbLibraryItem) => {
+    const staffVisible = kb.visibleRoles?.includes("staff") ?? true;
+    const nextRoles: Array<"admin" | "legal" | "staff"> = staffVisible
+      ? ["admin", "legal"]
+      : ["admin", "legal", "staff"];
+    try {
+      await apiClient.updateKbVisibility(kb.id, nextRoles);
+      await onRefreshBootstrap();
+      onNotify(
+        staffVisible
+          ? `已将「${kb.name}」设为仅管理员与法务可见`
+          : `已向普通员工开放「${kb.name}」`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "更新知识库可见范围失败");
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -97,11 +115,16 @@ export function KbDocumentsTab({
                 />
                 <span className="text-[14px] font-medium text-[#131a22] truncate">{kb.name}</span>
               </div>
-              <div className="mt-3 pt-2.5 border-t border-[#f5f5f5] flex items-center justify-between text-[12px] text-[#9ca3af]">
+              <div className="mt-3 pt-2.5 border-t border-[#f5f5f5] flex items-center justify-between gap-2 text-[12px] text-[#9ca3af]">
                 <span>{kb.documents.length} 篇权威文档</span>
-                <span className="px-2 py-[1px] rounded-full bg-[#ebeff2] text-[#4e565f] text-[11px]">
-                  {adminMode ? "可维护" : "只读引用"}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="px-2 py-[1px] rounded-full bg-[#f3f4f6] text-[#4e565f] text-[11px]">
+                    {kb.visibleRoles?.includes("staff") ? "全员可见" : "仅法务/管理员"}
+                  </span>
+                  <span className="px-2 py-[1px] rounded-full bg-[#ebeff2] text-[#4e565f] text-[11px]">
+                    {adminMode ? "可维护" : "只读引用"}
+                  </span>
+                </div>
               </div>
             </button>
           );
@@ -113,9 +136,20 @@ export function KbDocumentsTab({
           onSubmit={handleAddDoc}
           className="p-4 rounded-[10px] bg-[#fffbeb] border border-[#fde68a] space-y-2.5 text-[13px]"
         >
-          <div className="font-semibold text-[#92400e] flex items-center gap-1.5">
-            <Plus className="w-4 h-4" />
-            <span>向「{activeKb.name}」热更新文档（实时重建 FTS5 中文索引）</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-[#92400e] flex items-center gap-1.5">
+              <Plus className="w-4 h-4" />
+              <span>向「{activeKb.name}」热更新文档（实时重建 FTS5 中文索引）</span>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[12px] text-[#92400e] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={activeKb.visibleRoles?.includes("staff") ?? true}
+                onChange={() => void handleToggleStaffVisible(activeKb)}
+                className="accent-[#007d51]"
+              />
+              <span>向普通员工开放查阅与 AI 检索</span>
+            </label>
           </div>
           <input
             value={docTitle}

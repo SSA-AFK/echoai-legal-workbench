@@ -21,6 +21,7 @@ interface SidebarProps {
   onSelectView: (v: MainView) => void;
   onNewChat: () => void;
   onOpenSearch: () => void;
+  loading: boolean;
   conversations: ConversationRecord[];
   activeConvId: string | null;
   onSelectConversation: (conv: ConversationRecord) => void;
@@ -39,6 +40,7 @@ export const Sidebar = memo(function Sidebar({
   onSelectView,
   onNewChat,
   onOpenSearch,
+  loading,
   conversations,
   activeConvId,
   onSelectConversation,
@@ -225,7 +227,13 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Conversation History（对齐 ToB.html .side-list：纯文本块级省略，隐藏滚动条） */}
       <div className="echo-side-fade flex-1 overflow-y-auto overflow-x-hidden px-3 pb-2 no-scrollbar w-[223px]">
-        {SIDEBAR_GROUPS.map((grp) => {
+        {loading ? (
+          <div className="space-y-4 px-3 py-4 motion-safe:animate-pulse">
+            {["w-12", "w-4/5", "w-full", "w-2/3"].map((width) => (
+              <div key={width} className={`h-3 rounded bg-black/5 ${width}`} />
+            ))}
+          </div>
+        ) : SIDEBAR_GROUPS.map((grp) => {
           const items = groupedConversations[grp];
           if (!items.length) return null;
           return (

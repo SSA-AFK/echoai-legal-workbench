@@ -26,4 +26,4 @@ function handlePOST(request: Request, context: RouteContext): Promise<Response> 
   });
 }
 
-export const POST = protect("contract", handlePOST);
+export const POST = protect("contract-edit", handlePOST);

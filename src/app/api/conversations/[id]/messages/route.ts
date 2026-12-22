@@ -1,4 +1,4 @@
-import { protect } from "@/lib/auth/guard";
+import { checkContract, protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { applyChanges, contractById } from "@/lib/domain/contracts";
 import { conversationById, insertMessage, recentMessagesFor } from "@/lib/domain/conversations";
@@ -28,6 +28,9 @@ function commitTurn(
   started: number
 ) {
   return transaction(getDb(), () => {
+    if (contract && (turn.preparedRevision || turn.preparedReview)) {
+      checkContract(contract.id, "editor");
+    }
     const edited =
       turn.preparedRevision && contract && baseVersionId
         ? applyChanges(contract.id, baseVersionId, turn.preparedRevision.changes, "ai_revision", userContent)

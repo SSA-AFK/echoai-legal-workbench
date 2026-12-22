@@ -23,8 +23,12 @@ function handlePOST(request: Request, context: RouteContext): Promise<Response> 
       }
       if (action === "confirm_lock") {
         if (contract.reviewedVersionId !== current.id) throw new HttpError(422, "请先按本合同类型和我方立场审查当前版本");
-        const pending = findingsFor(current.id).filter(finding => finding.riskLevel === "high" && finding.status === "pending");
-        if (pending.length) throw new HttpError(422, "仍有高风险项待处置", { findingIds: pending.map(finding => finding.id) });
+        const unresolved = findingsFor(current.id).filter(
+          finding =>
+            finding.riskLevel === "high" &&
+            (finding.status === "pending" || (finding.status === "ignored" && !finding.ignoreReason?.trim()))
+        );
+        if (unresolved.length) throw new HttpError(422, "仍有高风险项待处置或缺少忽略理由", { findingIds: unresolved.map(finding => finding.id) });
       }
       const checkpoint = getDb().prepare("SELECT confirmed_version_id FROM contracts WHERE id = ?").get(id);
       const version = action === "discard" ? versionById(id, String(checkpoint!.confirmed_version_id)) : current;
@@ -38,4 +42,4 @@ function handlePOST(request: Request, context: RouteContext): Promise<Response> 
   });
 }
 
-export const POST = protect("contract", handlePOST);
+export const POST = protect("contract-edit", handlePOST);

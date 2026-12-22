@@ -1,13 +1,13 @@
 import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
-import { readJson, requireAdmin, respond, type RouteContext } from "@/lib/http";
+import { readJson, requireKnowledgeMaintainer, respond, type RouteContext } from "@/lib/http";
 import { removeChunks } from "@/lib/ai/indexing";
 import { documentById, documentInput, libraryName, writeDocument } from "@/lib/domain/knowledge";
 import { audit, now } from "@/lib/db/store";
 
 function handlePATCH(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     const input = await readJson(request, documentInput.partial());
     return transaction(getDb(), () => {
@@ -22,7 +22,7 @@ function handlePATCH(request: Request, context: RouteContext): Promise<Response>
 
 function handleDELETE(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     return transaction(getDb(), () => {
       const document = documentById(id);

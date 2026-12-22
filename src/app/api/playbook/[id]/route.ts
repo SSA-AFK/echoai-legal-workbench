@@ -1,12 +1,12 @@
 import { protect } from "@/lib/auth/guard";
 import { getDb, transaction } from "@/lib/db/client";
-import { readJson, requireAdmin, respond, type RouteContext } from "@/lib/http";
+import { readJson, requireKnowledgeMaintainer, respond, type RouteContext } from "@/lib/http";
 import { libraryName, ruleById, ruleInput } from "@/lib/domain/knowledge";
 import { audit, encode, now } from "@/lib/db/store";
 
 function handlePATCH(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     const input = await readJson(request, ruleInput.partial());
     return transaction(getDb(), () => {
@@ -22,7 +22,7 @@ function handlePATCH(request: Request, context: RouteContext): Promise<Response>
 
 function handleDELETE(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {
-    requireAdmin(request);
+    requireKnowledgeMaintainer(request);
     const { id } = await context.params;
     return transaction(getDb(), () => {
       ruleById(id);

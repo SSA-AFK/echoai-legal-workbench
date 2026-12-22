@@ -1,5 +1,6 @@
 import { stepCountIs, streamText, tool } from "ai";
 import { z } from "zod";
+import { checkContract, contractAccess } from "@/lib/auth/guard";
 import { HttpError } from "@/lib/http";
 import { createLegalModel, engineMode, LLMClient } from "@/lib/ai/llm";
 import { classifyIntent, matchPlaybookRules, searchKnowledge } from "@/lib/ai/retrieval";
@@ -99,6 +100,7 @@ function buildSkills(
       if (!input.contract) {
         return { error: "当前会话未关联本地合同，请先打开一份合同再执行 Playbook 审查。" };
       }
+      checkContract(input.contract.id, "editor");
       emit({ type: "skill_start", skill: "run_playbook_review", label: SKILL_LABELS.run_playbook_review });
       const review = await prepareReview(input.contract, { stance: stance as Stance | undefined });
       state.preparedReview = review;
@@ -135,6 +137,7 @@ function buildSkills(
       if (!input.contract) {
         return { error: "当前会话未关联本地合同，无法执行条款修订。" };
       }
+      checkContract(input.contract.id, "editor");
       if (!input.baseVersionId) {
         throw new HttpError(400, "修订请求必须携带 baseVersionId");
       }
@@ -192,9 +195,14 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
   const model = createLegalModel();
 
   if (mode === "live_llm" && model) {
+    const canEditContract = input.contract ? contractAccess(input.contract.id) !== "viewer" : false;
     const contractBrief = input.contract
-      ? `当前已关联本地合同：《${input.contract.title}》（品类：${input.contract.category}，我方立场：${input.contract.stance}，当前版本：${input.contract.currentVersionLabel}）。`
+      ? `当前已关联本地合同：《${input.contract.title}》（品类：${input.contract.category}，我方立场：${input.contract.stance}，当前版本：${input.contract.currentVersionLabel}${canEditContract ? "" : "，当前用户为只读协作者，不可发起审查或修改条款"}）。`
       : "当前未关联本地合同。";
+
+    const liveTools = canEditContract
+      ? skills
+      : { search_legal_kb: skills.search_legal_kb };
 
     const result = streamText({
       model,
@@ -214,7 +222,7 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
         ...input.history.slice(-12),
         { role: "user", content: input.content },
       ],
-      tools: skills,
+      tools: liveTools,
     });
 
     let fullText = "";

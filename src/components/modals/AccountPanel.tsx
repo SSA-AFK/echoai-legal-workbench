@@ -5,10 +5,11 @@ import { leaveWorkspace, workspaceFetch } from "@/lib/client/session";
 
 const labels = { admin: "企业管理员", legal: "法务人员", staff: "普通员工" };
 type Role = keyof typeof labels;
+type GrantLevel = "editor" | "viewer" | "none";
 type Member = { uid: string; name: string; login: string; role: Role; dept: string; disabled: number };
 type Account = {
   role: Role | "demo"; uid: string; members: Member[];
-  owned: { id: string; title: string }[]; grants: { uid: string; contract: string }[];
+  owned: { id: string; title: string }[]; grants: { uid: string; contract: string; level: "editor" | "viewer" }[];
   invites: { id: string; role: Role; expires: number }[];
   history: { at: number }[]; events: { actor: string; action: string; at: string }[];
 };
@@ -50,7 +51,7 @@ export function AccountPanel() {
   const others = data.members.filter(m => m.uid !== data.uid);
   const member = others.find(m => m.uid === selected) ?? others[0];
   const item = data.owned.find(c => c.id === contract) ?? data.owned[0];
-  const granted = data.grants.some(g => g.uid === member?.uid && g.contract === item?.id);
+  const currentGrant: GrantLevel = data.grants.find(g => g.uid === member?.uid && g.contract === item?.id)?.level ?? "none";
   return <fieldset disabled={busy} className="space-y-4 min-w-0">
     {message && <p role="status" className="sticky top-0 z-10 bg-[#edf9f1] text-[#005b39] p-3 break-all rounded-lg select-text">{message}</p>}
     {data.role === "admin" && <section className={block}>
@@ -85,14 +86,23 @@ export function AccountPanel() {
           <label><input name="disabled" type="checkbox" defaultChecked={!!member.disabled} /> 停用账号</label>
           <button className={button + " ml-3"}>更新成员并注销其会话</button>
         </form>}
-        {item && <div className="space-y-2">
+        {item && <form key={`${member.uid}-${item.id}-${currentGrant}`} className="space-y-2" onSubmit={e => {
+          e.preventDefault();
+          const level = String(new FormData(e.currentTarget).get("level")) as GrantLevel;
+          void run("grant", { contract: item.id, id: member.uid, level });
+        }}>
           <select className={field} aria-label="我的合同" value={item.id} onChange={e => choose(e.target.value)}>
             {data.owned.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
           </select>
-          <button className={button} onClick={() => run("grant", { contract: item.id, id: member.uid, allow: !granted })}>
-            {granted ? "撤销合同授权" : "授权查看与修订"}
-          </button>
-        </div>}
+          <div className="flex gap-2">
+            <select className={field} aria-label="合同协作者权限" name="level" defaultValue={currentGrant}>
+              <option value="none">未授权</option>
+              <option value="viewer">只读协作者（仅查看与导出）</option>
+              <option value="editor">可审改协作者（审改、审查与 AI 修订）</option>
+            </select>
+            <button className={button + " shrink-0"}>保存合同权限</button>
+          </div>
+        </form>}
         {data.role === "admin" && <form key={"reset" + member.uid} className="flex gap-2" onSubmit={e => {
           e.preventDefault();
           if (!confirm("确认重置该成员的密码并注销其会话？")) return;

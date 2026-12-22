@@ -14,12 +14,12 @@ export default function LoginPage() {
     fetch("/api/auth", { cache: "no-store" }).then(async res => {
       if (!res.ok) throw new Error();
       const state = await res.json();
-      if (state.uid) { location.replace("/"); return; }
+      if (state.uid) { location.replace("/?view=home"); return; }
       if (state.setup) setMode("setup");
       setBusy(false);
     }).catch(() => setNotice("连接失败，请刷新重试"));
   }, []);
-  async function submit(data: object) {
+  async function submit(data: { action: string; [key: string]: unknown }) {
     setBusy(true);
     setNotice("");
     try {
@@ -30,7 +30,7 @@ export default function LoginPage() {
       }
       const next = new URLSearchParams(location.search).get("next");
       new BroadcastChannel("echo-auth").postMessage("changed");
-      location.replace(next?.startsWith("/?") ? next : "/");
+      location.replace(data.action !== "demo" && next?.startsWith("/?") ? next : "/?view=home");
     } catch {
       setNotice("无法连接工作台，请稍后重试");
     } finally { setBusy(false); }

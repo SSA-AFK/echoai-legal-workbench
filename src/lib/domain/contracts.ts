@@ -336,7 +336,9 @@ export function createContract(input: z.infer<typeof contractInput>, clauses: Co
     insertContract(db, contract);
     insertVersion(db, version);
     const user = identity.getStore();
-    if (user && user.role !== "demo") getDb().prepare("INSERT INTO access_rights VALUES(?,?,1)").run(contractId, user.uid);
+    if (user && user.role !== "demo") {
+      getDb().prepare("INSERT INTO access_rights(contract, uid, owner, access_level) VALUES(?,?,1,'owner')").run(contractId, user.uid);
+    }
     audit(contractId, "import", { sourceFilename }, { versionLabel: version.versionLabel, clauseUid: null });
     return { contract: buildContractSummary(contract, version, []), version };
   });

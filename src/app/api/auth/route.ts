@@ -89,7 +89,7 @@ export function POST(request: Request) {
         db.prepare("INSERT INTO accounts(uid,login,password,role,profile) VALUES(?,?,?,?,?)")
           .run(uid, login, encoded, first ? "admin" : String(invite!.role), JSON.stringify(profile));
         if (first) {
-          db.prepare("INSERT INTO access_rights SELECT id,?,1 FROM contracts").run(uid);
+          db.prepare("INSERT INTO access_rights(contract, uid, owner, access_level) SELECT id,?,1,'owner' FROM contracts").run(uid);
           db.prepare("INSERT INTO private_chats SELECT id,? FROM conversations").run(uid);
           db.prepare("INSERT INTO private_saves SELECT id,? FROM saved_turns").run(uid);
         }

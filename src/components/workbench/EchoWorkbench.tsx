@@ -490,22 +490,17 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     if (!activeDetail || (view !== "chat" && view !== "home")) setMobileChatId(null);
   }, [activeDetail, view]);
 
-  if (loading) {
-    return (
-      <div className="h-dvh flex items-center justify-center bg-white text-[#4e565f] text-[14px]">
-        正在加载 EchoAI 工作台...
-      </div>
-    );
-  }
-
   const mobileChat = !!activeDetail && mobileChatId === activeDetail.contract.id && !canvasExpanded;
   const showCanvas = Boolean(activeDetail && (view === "home" || view === "chat" || canvasExpanded));
 
   return (
     <div
+      aria-busy={loading}
+      inert={loading}
       className={`h-dvh w-screen max-w-full flex overflow-hidden bg-white ${resizing ? "select-none cursor-col-resize" : ""}`}
     >
       <Sidebar
+        loading={loading}
         collapsed={sidebarCollapsed}
         onToggleCollapse={onToggleSidebarCollapse}
         view={view}
@@ -533,7 +528,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
           )}
 
           {view === "kb" && (
-            <KnowledgeBaseView canManage={role === "admin"}
+            <KnowledgeBaseView canManage={role === "admin" || role === "legal"}
               kbs={kbs}
               playbookRules={playbookRules}
               qaEntries={qaEntries}

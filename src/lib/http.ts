@@ -1,4 +1,4 @@
-import { current } from "@/lib/auth/context";
+import { current, type Role } from "@/lib/auth/context";
 import { z } from "zod";
 
 export class HttpError extends Error {
@@ -27,8 +27,18 @@ export async function readJson<T>(request: Request, schema: z.ZodType<T, z.ZodTy
 
 export type RouteContext<T extends Record<string, string> = { id: string }> = { params: Promise<T> };
 
+export function canMaintainKnowledge(role: Role = current().role): boolean {
+  return role === "admin" || role === "legal";
+}
+
 export function requireAdmin(request: Request): void {
   if (current().role !== "admin" || request.headers.get("x-echoai-admin-mode") !== "true") throw new HttpError(403, "请先切换至管理员视图");
+}
+
+export function requireKnowledgeMaintainer(request: Request): void {
+  if (!canMaintainKnowledge() || request.headers.get("x-echoai-admin-mode") !== "true") {
+    throw new HttpError(403, "仅管理员或法务人员在维护视图下可操作");
+  }
 }
 
 export const nonempty = z.string().trim().min(1);

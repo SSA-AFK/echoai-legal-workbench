@@ -1,6 +1,7 @@
 import { cachedByDomain, deepFreeze, lruGet, lruSet, prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { extractHeadingPath, tokenize } from "@/lib/ai/indexing";
+import { visibleLibraryIds } from "@/lib/domain/knowledge";
 import type {
   CitationItem,
   ContractCategory,
@@ -38,6 +39,7 @@ interface InternalRankedRow extends RankedRow {
 }
 
 interface DocMetaEntry {
+  kbId: string;
   title: string;
   kbName: string;
   category: string;
@@ -46,6 +48,7 @@ interface DocMetaEntry {
 
 interface QaMetaEntry {
   id: string;
+  kbId: string;
   title: string;
   content: string;
   kbName: string;
@@ -71,6 +74,7 @@ interface QueryCacheEntry {
 interface InMemoryBm25Index {
   ids: string[];
   docIds: string[];
+  kbIds: string[];
   categories: string[];
   docLengths: Float32Array;
   avgDocLength: number;
@@ -107,6 +111,7 @@ const MAX_QUERY_CACHE = 256;
 
 const DOC_META_SQL = `
   SELECT id,
+    kb_id,
     json_extract(data, '$.title') AS title,
     json_extract(data, '$.kbName') AS kb_name,
     json_extract(data, '$.category') AS category
@@ -163,6 +168,7 @@ function buildDocBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
   }>;
   const ids: string[] = [];
   const docIds: string[] = [];
+  const kbIds: string[] = [];
   const categories: string[] = [];
   const lengths: number[] = [];
   const postings = new Map<string, number[]>();
@@ -180,6 +186,7 @@ function buildDocBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
     const slot = ids.length;
     ids.push(chunkId);
     docIds.push(docId);
+    kbIds.push(meta.kbId);
     categories.push(meta.category);
 
     tfMap.clear();
@@ -203,6 +210,7 @@ function buildDocBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
   return {
     ids,
     docIds,
+    kbIds,
     categories,
     docLengths: Float32Array.from(lengths),
     avgDocLength: n > 0 ? totalLen / n : 1,
@@ -220,6 +228,7 @@ function buildQaBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
   }>;
   const ids: string[] = [];
   const docIds: string[] = [];
+  const kbIds: string[] = [];
   const categories: string[] = [];
   const lengths: number[] = [];
   const postings = new Map<string, number[]>();
@@ -235,6 +244,7 @@ function buildQaBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
     const slot = ids.length;
     ids.push(qaId);
     docIds.push(qaId);
+    kbIds.push(meta.kbId);
     categories.push(meta.category);
 
     tfMap.clear();
@@ -258,6 +268,7 @@ function buildQaBm25Index(index: RetrievalIndex): InMemoryBm25Index | null {
   return {
     ids,
     docIds,
+    kbIds,
     categories,
     docLengths: Float32Array.from(lengths),
     avgDocLength: n > 0 ? totalLen / n : 1,
@@ -271,6 +282,7 @@ function scoreBm25(
   inv: InMemoryBm25Index,
   terms: string[],
   category: ContractCategory | undefined,
+  allowedKbIds: Set<string> | null,
   limit: number
 ): Array<{ slot: number; score: number }> {
   const n = inv.ids.length;
@@ -278,6 +290,7 @@ function scoreBm25(
   const scores = inv.scoresScratch;
   const touched = inv.touchedScratch;
   const docLengths = inv.docLengths;
+  const kbIds = inv.kbIds;
   const categories = inv.categories;
   const invAvgLen = 0.75 / Math.max(1e-6, inv.avgDocLength);
   let touchedCount = 0;
@@ -291,6 +304,7 @@ function scoreBm25(
       const idf = Math.max(1e-6, Math.log((n - df + 0.5) / (df + 0.5)));
       for (let p = 0; p < list.length; p += 2) {
         const slot = list[p];
+        if (allowedKbIds && !allowedKbIds.has(kbIds[slot])) continue;
         if (category) {
           const cat = categories[slot];
           if (cat !== category && cat !== "general") continue;
@@ -347,10 +361,11 @@ function getRetrievalIndex(): RetrievalIndex {
   return cachedByDomain<RetrievalIndex>(db, "kb", "retrieval_index", () => {
     const docMeta = new Map<string, DocMetaEntry>();
     for (const row of prepareCached(db, DOC_META_SQL).all() as Array<{
-      id: string; title: string; kb_name: string | null; category: string | null;
+      id: string; kb_id: string; title: string; kb_name: string | null; category: string | null;
     }>) {
       const title = String(row.title);
       docMeta.set(String(row.id), {
+        kbId: String(row.kb_id),
         title,
         kbName: String(row.kb_name ?? "企业知识库"),
         category: String(row.category ?? "general"),
@@ -369,6 +384,7 @@ function getRetrievalIndex(): RetrievalIndex {
       const cleanTitle = parsed.question;
       qaMeta.set(String(row.id), {
         id: String(row.id),
+        kbId: parsed.kbId,
         title: `标准 QA · ${cleanTitle}`,
         content: parsed.answer,
         kbName: parsed.kbName ?? "标准 QA 沉淀",
@@ -472,7 +488,8 @@ const SINGLE_HAN_RE = /^\p{Script=Han}$/u;
 function coarseRecall(
   query: string,
   coarseLimit: number,
-  category?: ContractCategory
+  category?: ContractCategory,
+  allowedKbIds: Set<string> | null = null
 ): { terms: string[]; items: InternalRankedRow[] } {
   const tokens = [...new Set(tokenize(query.slice(0, 1800)))];
   const specific = tokens.filter(token => !SINGLE_HAN_RE.test(token));
@@ -489,7 +506,7 @@ function coarseRecall(
     const docs: InternalRankedRow[] = [];
 
     if (index.docBm25) {
-      const hits = scoreBm25(index.docBm25, terms, category, coarseLimit);
+      const hits = scoreBm25(index.docBm25, terms, category, allowedKbIds, coarseLimit);
       for (let i = 0; i < hits.length; i++) {
         const { slot, score } = hits[i];
         const chunkId = index.docBm25.ids[slot];
@@ -517,7 +534,7 @@ function coarseRecall(
     } else {
       const expr = match(terms);
       const allowedDocs = category ? getAllowedDocs(index, category) : null;
-      if (!allowedDocs) {
+      if (!allowedDocs && !allowedKbIds) {
         const rows = prepareCached(db, DOC_FTS_LIMIT_SQL).all(expr, coarseLimit) as Array<{ chunk_id: string; raw_bm25: number }>;
         for (const row of rows) {
           const chunkId = String(row.chunk_id);
@@ -543,13 +560,13 @@ function coarseRecall(
             _normBody: chunk.normBody,
           });
         }
-      } else if (allowedDocs.size > 0) {
+      } else if (!allowedDocs || allowedDocs.size > 0) {
         for (const rawRow of prepareCached(db, DOC_FTS_SCAN_SQL).iterate(expr) as IterableIterator<{ chunk_id: string; raw_bm25: number }>) {
           const chunkId = String(rawRow.chunk_id);
           const docId = index.chunkDocMap.get(chunkId);
-          if (!docId || !allowedDocs.has(docId)) continue;
+          if (!docId || (allowedDocs && !allowedDocs.has(docId))) continue;
           const meta = index.docMeta.get(docId);
-          if (!meta) continue;
+          if (!meta || (allowedKbIds && !allowedKbIds.has(meta.kbId))) continue;
           const chunk = getChunkEntry(index, chunkId);
           if (!chunk) continue;
           docs.push({
@@ -574,7 +591,7 @@ function coarseRecall(
 
     const qas: InternalRankedRow[] = [];
     if (index.qaBm25) {
-      const hits = scoreBm25(index.qaBm25, terms, category, coarseLimit);
+      const hits = scoreBm25(index.qaBm25, terms, category, allowedKbIds, coarseLimit);
       for (let i = 0; i < hits.length; i++) {
         const { slot, score } = hits[i];
         const qa = index.qaMeta.get(index.qaBm25.ids[slot]);
@@ -600,6 +617,7 @@ function coarseRecall(
       for (const rawRow of prepareCached(db, QA_FTS_SCAN_SQL).iterate(expr) as IterableIterator<{ qa_id: string; raw_bm25: number }>) {
         const qa = index.qaMeta.get(String(rawRow.qa_id));
         if (!qa) continue;
+        if (allowedKbIds && !allowedKbIds.has(qa.kbId)) continue;
         if (category && qa.category !== category && qa.category !== "general") continue;
         qas.push({
           sourceType: "qa",
@@ -756,13 +774,18 @@ function queryRankedChunks(
   category?: ContractCategory,
   useRerank = true
 ): QueryCacheEntry {
+  const allowedKbIds = visibleLibraryIds();
+  if (allowedKbIds && allowedKbIds.size === 0) {
+    return { terms: [], items: [], coarseCount: 0, mode: useRerank ? "fts_plus_rerank" : "fts_only" };
+  }
   const index = getRetrievalIndex();
-  const cacheKey = `${useRerank ? 1 : 0}\0${limit}\0${category ?? ""}\0${query}`;
+  const kbScope = allowedKbIds ? [...allowedKbIds].sort().join(",") : "*";
+  const cacheKey = `${kbScope}\0${useRerank ? 1 : 0}\0${limit}\0${category ?? ""}\0${query}`;
   const cached = lruGet(index.queryCache, cacheKey);
   if (cached) return cached;
 
   const coarseLimit = useRerank ? Math.max(20, limit * 4) : limit;
-  const { terms, items: coarseItems } = coarseRecall(query, coarseLimit, category);
+  const { terms, items: coarseItems } = coarseRecall(query, coarseLimit, category, allowedKbIds);
   let result: QueryCacheEntry;
   if (!useRerank) {
     let maxMag = 1;
@@ -842,8 +865,10 @@ export function hitTestKnowledge(
     ? (rulesIndex.byScope.get(`${category}\0${stance}`) ?? [])
     : rulesIndex.all;
 
+  const allowedKbIds = visibleLibraryIds();
   const rules: HitTestRuleResult[] = [];
   for (const { rule, normalizedKeywords } of candidates) {
+    if (allowedKbIds && !allowedKbIds.has(rule.kbId)) continue;
     if (category && rule.category !== category) continue;
     if (stance && rule.stance !== stance) continue;
     const matchedKeywords: string[] = [];
@@ -929,9 +954,11 @@ export function matchPlaybookRules(
   if (!context) return [];
   const scoped = getPlaybookRulesIndex().byScope.get(`${context.category}\0${context.stance}`) ?? [];
   if (intent !== "legal_qa") return scoped.map(item => item.rule);
+  const allowedKbIds = visibleLibraryIds();
   const normalizedQuery = normalizePolicyText(text);
   const matched: PlaybookRuleRecord[] = [];
   for (const { rule, normalizedKeywords } of scoped) {
+    if (allowedKbIds && !allowedKbIds.has(rule.kbId)) continue;
     for (let i = 0; i < normalizedKeywords.length; i++) {
       if (normalizedQuery.includes(normalizedKeywords[i])) {
         matched.push(rule);
