@@ -1,30 +1,73 @@
-# EchoAI v2 · 企业法务双轨智能文档工作台
+# EchoAI · 企业合同审查工作台
 
-> 本地优先（Local-First）、基于 **Next.js + TypeScript + SQLite** 的 Agentic Document Workbench，面向企业法务的真实合同审改闭环。
+EchoAI 把合同原文、审查意见和修订记录放在同一个工作台。法务人员可以从一条风险提示跳到对应条款，对照原文修改措辞，再导出修订稿或定稿。
 
-## 核心能力
-- **真实文档进出**：上传 `.docx` / `.pdf` / `.txt` / `.md` 自动去噪并切分为带稳定 `clauseUid` 的条款树；支持导出红删绿增修订稿 `.docx`、洁净定稿 `.docx` 与可打印风险审查报告。
-- **不可变版本快照 + 审计解耦**：正文修订写入 `contract_versions`，导出/确认/处置写入 `audit_events`，绝不膨胀版本号；写操作支持 `baseVersionId` 条款级乐观锁（跨条款安全合并、同条款返回 `409`）。
-- **后台自动路由与策略即代码**：前台隐藏模型与选库开关，后台 Intent Router 自动匹配本地 SQLite FTS5 中文二元组知识库与 Playbook 红/黄/绿规则；知识库默认只读，支持显式「管理员视图」热更新。
-- **可信 AI 双校验与服务端硬门禁**：支持 OpenAI 兼容接口（默认 DeepSeek，无 Key 自动降级至带标识的离线演示模式），强制 `zod` 结构校验 + Citation Grounding + 非目标实体保护；服务端强制校验高风险清零（未清零返回 `422`）。
+以示例中的 SaaS 服务协议为例，第十四条约定向乙方住所地法院起诉。从甲方立场审查时，左侧会列出风险和建议改法，右侧同步显示争议条款。审查人可以采纳建议、手动改写，或说明保留原文的理由。
 
-## 快速启动
+![SaaS 协议审查，左侧显示管辖条款风险及建议，右侧定位到第十四条](docs/images/review.png)
+
+[本地启动](#本地启动) · [试用示例合同](#试用示例合同) · [配置与数据](#配置与数据) · [开发与验证](#开发与验证)
+
+## 本地启动
+
+准备好 Git、Node.js 和 npm。项目使用 Node.js 内置的 `node:sqlite`，建议使用 Node.js 24 或 26。以下命令适用于 Windows PowerShell。
+
 ```powershell
-copy .env.example .env.local   # 可选：填入 DEEPSEEK_API_KEY；留空即使用离线演示模式
-npm.cmd install
-npm.cmd run dev                # 访问 http://localhost:3001
+git clone https://github.com/SSA-AFK/echoai-legal-workbench.git
+cd echoai-legal-workbench
+npm.cmd ci
+npm.cmd run dev
 ```
 
-## 验证与评测命令
-```powershell
-npm.cmd run typecheck          # TypeScript 严格检查
-npm.cmd test                   # API 门禁、脏合同回环与 20 条短词检索回归测试
-npm.cmd run eval               # Golden Dataset 离线评测（输出 evals/latest-report.md）
-npm.cmd run build              # 生产构建
-```
+打开 [登录页](http://localhost:3001/login)，点击 **体验 EchoAI**。体验账号使用独立的示例数据，有效期为 1 小时，无需 API Key。即使服务器配置了在线模型，体验模式也只使用离线规则。
 
-## 文档导航
-- [AGENTS.md](AGENTS.md) — 工程协作规范与业务红线
-- [docs/architecture.md](docs/architecture.md) — 系统架构与实验技术决策
-- [docs/schema.md](docs/schema.md) — SQLite 表结构与不变量
-- [docs/api.md](docs/api.md) — 18 个后端 API 契约
+## 试用示例合同
+
+### 1. 从台账找到待审合同
+
+点击侧栏的 **合同审查**，按状态或合同类型筛选。卡片展示合同版本、审查进度和待处理风险。也可以上传自己的 `.docx`、`.pdf`、`.txt` 或 `.md` 文件，选择上传后自动按审查规则初审。
+
+![合同台账，按状态和类型筛选 SaaS、数据合规、采购及劳动合同](docs/images/ledger.png)
+
+### 2. 核对合同要素和出处
+
+打开侧栏中的 **SaaS 协议审查**，点击 **合同分析**。在「智能摘要」中找到合同总额，点击来源条款核对金额。切换到「条款矛盾」或「缺失条款」，检查需要进一步确认的内容。
+
+![合同分析抽屉展示甲乙方、合同总额、服务范围及来源条款](docs/images/analysis.png)
+
+### 3. 处理风险并交付
+
+1. 点击 **审查当前合同**，按企业审查规则（Playbook）检查正文。点击 **下一风险**，核对第十四条的管辖约定。
+2. 查看建议并决定如何处理。选择 **编辑** 可以直接修改条款，保存后在 **修订对比** 中核对增删内容。
+3. 正文变更后重新审查。当前版本完成审查且所有高风险项均已处置后，有权限的管理员或法务人员才能确认锁定。
+4. 从 **导出** 获取带增删标记的 Word 修订稿、洁净定稿或可打印的风险审查报告。
+
+**合同分析和初审分别执行。** 查看摘要不会改动正文，也不会将合同标记为已审。系统提供的风险提示和建议措辞需要审查人复核。
+
+## 配置与数据
+
+| 使用场景 | 操作 |
+| --- | --- |
+| 创建企业工作区 | 首次打开登录页后，从本机 `.scratch/echoai-setup.txt` 读取初始化码。部署者也可提前设置 `ECHOAI_SETUP_CODE`。填写企业及账号信息，创建首个管理员。 |
+| 邀请同事 | 管理员在「账号与权限」中生成一次性邀请码。成员注册后，由合同所有者按需授予查看或修订权限。 |
+| 保存本地数据 | SQLite 默认写入 `data/echoai-legal.db`。如需更换位置，在启动前设置 `ECHOAI_DB_PATH`。 |
+| 启用在线模型 | 将 `.env.example` 复制为 `.env.local`，填写 `DEEPSEEK_API_KEY` 并重启服务。可通过 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL` 指定兼容服务及模型。 |
+
+启用在线模型后，相关请求可能将合同条款和问题发送给配置的服务商。处理真实合同前，请确认数据使用权限。请勿将密钥、初始化码或本地数据库提交到仓库。
+
+## 开发与验证
+
+- **界面与编辑器**使用 Next.js、TypeScript 和 Tiptap。会话与合同分别管理，编辑器支持选中文本后发起改写或检查红线。
+- **知识检索**使用 SQLite FTS5 全文索引。系统根据提问匹配知识库和审查规则，并校验模型引用的原文是否出现在目标条款中。
+- **版本与协作**按条款检查并发修改。不同条款的修改可合并，同一条款发生冲突时返回 `409`。导出和风险处置记录在审计日志中，不增加正文版本。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm.cmd run typecheck` | 检查 TypeScript 类型 |
+| `npm.cmd test` | 验证接口、权限、审查规则和版本行为 |
+| `npm.cmd run eval` | 运行离线样例评测 |
+| `npm.cmd run eval:retrieval` | 评测知识检索效果 |
+| `npm.cmd run build` | 生成生产构建。先停止同目录的开发服务，避免共用构建文件 |
+| `npm.cmd run test:browser` | 构建后运行浏览器测试。默认使用 Edge，也可用 `BROWSER_PATH` 指定浏览器可执行文件 |
+
+更多细节见 [系统架构](docs/architecture.md)、[数据结构](docs/schema.md)、[接口说明](docs/api.md) 和 [工程协作约定](AGENTS.md)。
