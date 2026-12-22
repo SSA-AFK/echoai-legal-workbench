@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { applyChanges, changesInput } from "@/lib/contracts";
-import { getDb, transaction } from "@/lib/db";
+import { applyChanges, changesInput } from "@/lib/domain/contracts";
+import { getDb, transaction } from "@/lib/db/client";
 import { nonempty, readJson, respond, type RouteContext } from "@/lib/http";
-import { prepareRevision } from "@/lib/revision";
+import { prepareRevision } from "@/lib/domain/revision";
 
 const common = { baseVersionId: nonempty, summary: nonempty.optional() };
 const inputSchema = z.union([

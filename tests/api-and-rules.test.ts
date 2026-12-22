@@ -5,7 +5,7 @@ process.env.ECHOAI_DB_PATH = ":memory:";
 delete process.env.DEEPSEEK_API_KEY;
 
 beforeEach(async () => {
-  (await import("../src/lib/db")).resetDbForTesting();
+  (await import("../src/lib/db/client")).resetDbForTesting();
 });
 
 test("bootstrap exposes the complete offline workbench fixture", async () => {
@@ -346,4 +346,452 @@ test("hit-test is admin-guarded and QA feedback indexes only after admin approva
   assert.equal(deleted.status, 200);
   const afterDelete = await (await hitTest(request("POST", { query: uniquePhrase }, undefined, adminHeaders))).json();
   assert.equal(afterDelete.chunks.some((c: { id: string }) => c.id === qaEntry.id), false);
+});
+
+test("structure-aware chunking preserves legal heading paths and sentence boundaries", async () => {
+  const { chunkLegalDocument } = await import("../src/lib/ai/indexing");
+  const { POST: addDoc } = await import("../src/app/api/kb/route");
+  const { POST: hitTest } = await import("../src/app/api/kb/hit-test/route");
+  const adminHeaders = { "x-echoai-admin-mode": "true" };
+
+  const structuredPolicy = [
+    "第一章 数据安全与合规",
+    "第一条 跨境传输评估：向境外提供个人信息前，应当完成传输影响评估并签署标准合同。",
+    "第二条 安全事件通告",
+    "发生个人信息泄露事件后，处理者须在二十四小时内向控制方提交书面初报，说明受影响数据类别与隔离措施。" +
+      "随后每十二小时同步一次排查进展，并在七十二小时内配合完成监管通报材料归档。",
+    "第二章 违约与退出机制",
+    "第三条 持续违约解约：若连续两个结算周期未达到 SLA 承诺，甲方有权书面解除协议并要求退还剩余费用。",
+  ].join("\n");
+
+  const chunks = chunkLegalDocument(structuredPolicy, { maxChars: 120, overlap: 20 });
+  assert.ok(chunks.length >= 3);
+  assert.equal(chunks[0].headingPath, "第一章 数据安全与合规 > 第一条 跨境传输评估");
+  assert.match(chunks[0].content, /^【第一章 数据安全与合规 > 第一条 跨境传输评估】\n/);
+  assert.equal(chunks[1].headingPath, "第一章 数据安全与合规 > 第二条 安全事件通告");
+  assert.equal(chunks[chunks.length - 1].headingPath, "第二章 违约与退出机制 > 第三条 持续违约解约");
+
+  const created = await addDoc(request("POST", {
+    kbId: "kb3",
+    title: "企业数据合规审查指引",
+    category: "dpa",
+    content: structuredPolicy,
+  }, undefined, adminHeaders));
+  assert.equal(created.status, 201);
+
+  const hitRes = await (await hitTest(request("POST", {
+    query: "安全事件通告二十四小时初报",
+    category: "dpa",
+  }, undefined, adminHeaders))).json();
+  assert.equal(hitRes.retrievalMode, "fts_plus_rerank");
+  assert.ok(hitRes.coarseCandidateCount >= 1);
+  assert.equal(hitRes.chunks[0].headingPath, "第一章 数据安全与合规 > 第二条 安全事件通告");
+});
+
+test("dual-layer retrieval reranks exact phrase and QA matches above noisy BM25 distractors", async () => {
+  const { POST: addDoc } = await import("../src/app/api/kb/route");
+  const { POST: submitQa } = await import("../src/app/api/kb/qa/route");
+  const { POST: hitTest } = await import("../src/app/api/kb/hit-test/route");
+  const adminHeaders = { "x-echoai-admin-mode": "true" };
+
+  // Distractor repeats individual terms many times without answering the exact topic.
+  const distractorContent = Array.from({ length: 12 }, (_, i) =>
+    `第${i + 1}条 常规服务说明：云端部署、算力审计与日常运维安排均按双方会议纪要执行，涉及云端资源调配与审计台账登记。`
+  ).join("\n");
+  const targetContent = [
+    "第一章 专属云合规",
+    "第一条 跨境算力审计底线：涉及跨境算力审计时，必须在部署前完成数据出境安全评估并留存独立第三方审计报告。",
+  ].join("\n");
+
+  assert.equal((await addDoc(request("POST", {
+    kbId: "kb3",
+    title: "通用运维手册",
+    category: "dpa",
+    content: distractorContent,
+  }, undefined, adminHeaders))).status, 201);
+
+  assert.equal((await addDoc(request("POST", {
+    kbId: "kb3",
+    title: "跨境算力审计规范",
+    category: "dpa",
+    content: targetContent,
+  }, undefined, adminHeaders))).status, 201);
+
+  assert.equal((await submitQa(request("POST", {
+    kbId: "kb3",
+    category: "dpa",
+    question: "跨境算力审计有哪些前置要求？",
+    answer: "部署前须完成数据出境安全评估并留存独立第三方审计报告。",
+    status: "approved",
+  }, undefined, adminHeaders))).status, 201);
+
+  const ftsOnly = await (await hitTest(request("POST", {
+    query: "跨境算力审计",
+    category: "dpa",
+    rerank: false,
+    limit: 5,
+  }, undefined, adminHeaders))).json();
+  assert.equal(ftsOnly.retrievalMode, "fts_only");
+
+  const reranked = await (await hitTest(request("POST", {
+    query: "跨境算力审计",
+    category: "dpa",
+    rerank: true,
+    limit: 5,
+  }, undefined, adminHeaders))).json();
+  assert.equal(reranked.retrievalMode, "fts_plus_rerank");
+  assert.ok(reranked.chunks.slice(0, 2).every((c: { title: string }) => c.title.includes("跨境算力审计")));
+  assert.ok(typeof reranked.chunks[0].coarseRank === "number");
+  assert.ok(typeof reranked.chunks[0].rerankScore === "number");
+});
+
+test("streaming chat invokes Playbook review skill on demand and emits NDJSON skill events", async () => {
+  const { POST: send } = await import("../src/app/api/conversations/[id]/messages/route");
+  const response = await send(
+    request("POST", { content: "请帮我按 Playbook 红线审查这份合同", stream: true }, undefined, {
+      Accept: "application/x-ndjson",
+    }),
+    context("conv1")
+  );
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") || "", /application\/x-ndjson/);
+  const lines = (await response.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(lines.some((ev) => ev.type === "skill_start" && ev.skill === "run_playbook_review"));
+  assert.ok(lines.some((ev) => ev.type === "skill_done" && ev.skill === "run_playbook_review"));
+  assert.ok(lines.some((ev) => ev.type === "delta" && typeof ev.text === "string" && ev.text.length > 0));
+  const done = lines.find((ev) => ev.type === "done");
+  assert.ok(done);
+  assert.deepEqual(done.payload.invokedSkills, ["run_playbook_review"]);
+  assert.equal(done.payload.message.routeIntent, "playbook_review");
+});
+
+test("bootstrap returns thumbnail previews and DELETE removes contract cleanly", async () => {
+  const { GET: bootstrap } = await import("../src/app/api/bootstrap/route");
+  const { GET: detail, DELETE: remove } = await import("../src/app/api/contracts/[id]/route");
+  const initial = await (await bootstrap()).json();
+  const cr1 = initial.contracts.find((item: { id: string }) => item.id === "cr1");
+  assert.ok(cr1.previewClauses.length > 0);
+  assert.equal(typeof cr1.reviewStats.completionPct, "number");
+  assert.equal(typeof cr1.reviewStats.pendingHigh, "number");
+
+  const deleted = await remove(request("DELETE"), context("cr1"));
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { deletedId: "cr1" });
+  assert.equal((await detail(request("GET"), context("cr1"))).status, 404);
+
+  const after = await (await bootstrap()).json();
+  assert.ok(!after.contracts.some((item: { id: string }) => item.id === "cr1"));
+  assert.ok(after.conversations.every((conv: { contractId: string | null }) => conv.contractId !== "cr1"));
+});
+
+test("GET /api/contracts returns batch-computed summaries with status/riskLevel filtering and empty-list safety", async () => {
+  const { GET: bootstrap } = await import("../src/app/api/bootstrap/route");
+  const { GET: listContracts } = await import("../src/app/api/contracts/route");
+  const { GET: detail, DELETE: remove } = await import("../src/app/api/contracts/[id]/route");
+
+  const boot = await (await bootstrap()).json();
+  const listRes = await listContracts(request("GET", undefined, "http://localhost/api/contracts"));
+  assert.equal(listRes.status, 200);
+  const { contracts } = await listRes.json();
+  assert.deepEqual(contracts, boot.contracts);
+
+  const cr1 = contracts.find((item: { id: string }) => item.id === "cr1");
+  const cr1Detail = await (await detail(request("GET"), context("cr1"))).json();
+  const expectedTotal = cr1Detail.findings.length;
+  const expectedResolved = cr1Detail.findings.filter((f: { status: string }) => f.status !== "pending").length;
+  const expectedPendingHigh = cr1Detail.findings.filter((f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending").length;
+  assert.equal(cr1.previewClauses.length, 3);
+  assert.deepEqual(cr1.reviewStats, {
+    total: expectedTotal,
+    resolved: expectedResolved,
+    pendingHigh: expectedPendingHigh,
+    completionPct: expectedTotal > 0 ? Math.round((expectedResolved / expectedTotal) * 100) : 0,
+    reviewed: true,
+  });
+
+  const locked = (await (await listContracts(request("GET", undefined, "http://localhost/api/contracts?status=locked"))).json()).contracts;
+  assert.ok(locked.every((item: { submitted: boolean }) => item.submitted === true));
+  const draft = (await (await listContracts(request("GET", undefined, "http://localhost/api/contracts?status=draft"))).json()).contracts;
+  assert.ok(draft.length > 0 && draft.every((item: { submitted: boolean }) => item.submitted === false));
+  assert.equal(locked.length + draft.length, contracts.length);
+
+  const highRisk = (await (await listContracts(request("GET", undefined, "http://localhost/api/contracts?riskLevel=high"))).json()).contracts;
+  assert.ok(highRisk.some((item: { id: string }) => item.id === "cr1"));
+  assert.ok(highRisk.every((item: { previewClauses: unknown[]; reviewStats: { total: number } }) =>
+    Array.isArray(item.previewClauses) && item.reviewStats.total > 0));
+
+  for (const item of contracts) {
+    const res = await remove(request("DELETE"), context(item.id));
+    assert.equal(res.status, item.submitted ? 409 : 200);
+  }
+  const emptyDraftRes = await listContracts(request("GET", undefined, "http://localhost/api/contracts?status=draft"));
+  assert.equal(emptyDraftRes.status, 200);
+  assert.deepEqual((await emptyDraftRes.json()).contracts, []);
+});
+
+test("POST /api/contracts returns immediate previewClauses and reviewStats for JSON and multipart uploads", async () => {
+  const { POST } = await import("../src/app/api/contracts/route");
+  const longBody = "甲方应按照本协议约定按期验收并支付服务费用，乙方应确保系统稳定运行并提供完整的交付文档与售后支持，若因乙方原因导致延期交付超过十个工作日则需承担相应违约责任，且甲方有权要求乙方在五个工作日内提交书面整改方案并赔偿直接损失。";
+  const text = [
+    "第一条 服务范围",
+    longBody,
+    "第二条 费用支付",
+    "甲方于验收合格后十五个工作日内付款。",
+    "第三条 保密义务",
+    "双方对商业秘密承担保密责任。",
+    "第四条 争议解决",
+    "向甲方住所地人民法院起诉。",
+  ].join("\n");
+
+  const jsonRes = await POST(request("POST", { title: "JSON 新建合同", text }));
+  assert.equal(jsonRes.status, 201);
+  const jsonPayload = await jsonRes.json();
+  assert.equal(jsonPayload.contract.previewClauses.length, 3);
+  assert.equal(jsonPayload.contract.previewClauses[0].body, `${longBody.slice(0, 90)}…`);
+  assert.equal(jsonPayload.contract.previewClauses[1].body, "甲方于验收合格后十五个工作日内付款。");
+  assert.deepEqual(jsonPayload.contract.reviewStats, {
+    total: 0,
+    resolved: 0,
+    pendingHigh: 0,
+    completionPct: 0,
+    reviewed: false,
+  });
+
+  const form = new FormData();
+  form.set("file", new File([text], "上传合同.txt", { type: "text/plain" }));
+  const uploadRes = await POST(new Request("http://localhost/api/contracts", { method: "POST", body: form }));
+  assert.equal(uploadRes.status, 201);
+  const uploadPayload = await uploadRes.json();
+  assert.equal(uploadPayload.contract.previewClauses.length, 3);
+  assert.equal(uploadPayload.contract.previewClauses[0].body, `${longBody.slice(0, 90)}…`);
+  assert.deepEqual(uploadPayload.contract.reviewStats, {
+    total: 0,
+    resolved: 0,
+    pendingHigh: 0,
+    completionPct: 0,
+    reviewed: false,
+  });
+});
+
+test("DELETE /api/contracts/[id] rejects locked (submitted) contracts with 409 while allowing draft deletion", async () => {
+  const { GET: detail, DELETE: remove } = await import("../src/app/api/contracts/[id]/route");
+  const { POST: finalize } = await import("../src/app/api/contracts/[id]/finalize/route");
+  const { PATCH: decide } = await import("../src/app/api/contracts/[id]/findings/[findingId]/route");
+
+  // 1. Lock cr1 via finalize after clearing pending high-risk findings
+  const cr1Ctx = context("cr1");
+  const beforeLock = await (await detail(request("GET"), cr1Ctx)).json();
+  const pendingHigh = beforeLock.findings.filter(
+    (f: { riskLevel: string; status: string }) => f.riskLevel === "high" && f.status === "pending",
+  );
+  for (const finding of pendingHigh) {
+    const findingCtx = { params: Promise.resolve({ id: "cr1", findingId: finding.id }) };
+    assert.equal((await decide(request("PATCH", { status: "ignored" }), findingCtx)).status, 200);
+  }
+  const finalized = await finalize(request("POST", { action: "confirm_lock" }), cr1Ctx);
+  assert.equal(finalized.status, 200);
+  const lockedDetail = await (await detail(request("GET"), cr1Ctx)).json();
+  assert.equal(lockedDetail.contract.submitted, true);
+  assert.ok(lockedDetail.auditEvents.length > 0);
+
+  // 2. Attempting to hard-delete the finalized contract must fail with 409 Conflict
+  const deleteLocked = await remove(request("DELETE"), cr1Ctx);
+  assert.equal(deleteLocked.status, 409);
+  const errPayload = await deleteLocked.json();
+  assert.match(errPayload.error, /已出具意见并锁定的合同受合规审计保护，禁止直接删除/);
+
+  // 3. Verify the contract, versions, and audit trail remain completely intact
+  const afterAttempt = await detail(request("GET"), cr1Ctx);
+  assert.equal(afterAttempt.status, 200);
+  const intact = await afterAttempt.json();
+  assert.equal(intact.contract.id, "cr1");
+  assert.equal(intact.contract.submitted, true);
+  assert.equal(intact.versions.length, lockedDetail.versions.length);
+  assert.equal(intact.auditEvents.length, lockedDetail.auditEvents.length);
+
+  // 4. Seeded locked contract (cr5) is also protected
+  const deleteSeededLocked = await remove(request("DELETE"), context("cr5"));
+  assert.equal(deleteSeededLocked.status, 409);
+  assert.equal((await detail(request("GET"), context("cr5"))).status, 200);
+
+  // 5. Draft (unlocked) contract can still be deleted cleanly
+  const deleteDraft = await remove(request("DELETE"), context("cr2"));
+  assert.equal(deleteDraft.status, 200);
+  assert.deepEqual(await deleteDraft.json(), { deletedId: "cr2" });
+  assert.equal((await detail(request("GET"), context("cr2"))).status, 404);
+});
+
+test("newly uploaded contracts start unreviewed and become reviewed after Playbook review without version inflation", async () => {
+  const { POST: create, GET: listContracts } = await import("../src/app/api/contracts/route");
+  const { GET: bootstrap } = await import("../src/app/api/bootstrap/route");
+  const { POST: review } = await import("../src/app/api/contracts/[id]/review/route");
+  const { GET: detail } = await import("../src/app/api/contracts/[id]/route");
+
+  const createdRes = await create(request("POST", {
+    title: "新上传待初审协议",
+    counterparty: "云帆数科",
+    category: "saas",
+    stance: "甲方",
+    text: "第一条 服务内容\n乙方按约定提供标准云端协作服务。\n第二条 通知方式\n双方以书面电子邮件方式互发通知。",
+  }));
+  assert.equal(createdRes.status, 201);
+  const { contract } = await createdRes.json();
+  assert.equal(contract.currentVersionLabel, "v1.0");
+  assert.equal(contract.reviewStats.reviewed, false);
+
+  const beforeList = (await (await listContracts(request("GET", undefined, "http://localhost/api/contracts"))).json()).contracts;
+  const beforeItem = beforeList.find((item: { id: string }) => item.id === contract.id);
+  assert.equal(beforeItem.reviewStats.reviewed, false);
+
+  const beforeBoot = (await (await bootstrap()).json()).contracts;
+  const beforeBootItem = beforeBoot.find((item: { id: string }) => item.id === contract.id);
+  assert.equal(beforeBootItem.reviewStats.reviewed, false);
+
+  const reviewRes = await review(request("POST", { stance: "甲方" }), context(contract.id));
+  assert.equal(reviewRes.status, 200);
+
+  const afterList = (await (await listContracts(request("GET", undefined, "http://localhost/api/contracts"))).json()).contracts;
+  const afterItem = afterList.find((item: { id: string }) => item.id === contract.id);
+  assert.equal(afterItem.reviewStats.reviewed, true);
+  assert.equal(afterItem.currentVersionLabel, "v1.0");
+
+  const afterBoot = (await (await bootstrap()).json()).contracts;
+  const afterBootItem = afterBoot.find((item: { id: string }) => item.id === contract.id);
+  assert.equal(afterBootItem.reviewStats.reviewed, true);
+  assert.equal(afterBootItem.currentVersionLabel, "v1.0");
+
+  const afterDetail = await (await detail(request("GET"), context(contract.id))).json();
+  assert.equal(afterDetail.versions.length, 1);
+  assert.equal(afterDetail.contract.currentVersionLabel, "v1.0");
+});
+
+test("routeIntent distinguishes explicit clause revisions from advisory legal Q&A when a contract is linked", async () => {
+  const { routeIntent } = await import("../src/lib/ai/retrieval");
+  const linkedContext = { category: "saas" as const, stance: "甲方" as const };
+
+  assert.equal(routeIntent("怎么帮我把第 5 条违约金改成 20%", linkedContext).intent, "clause_revision");
+  assert.equal(routeIntent("请问能否把管辖法院替换为甲方住所地", linkedContext).intent, "clause_revision");
+  assert.equal(routeIntent("违约金一般怎么修改比较合理？", linkedContext).intent, "legal_qa");
+  assert.equal(routeIntent("什么是不可抗力？", linkedContext).intent, "legal_qa");
+});
+
+test("rich paragraphs escape text and preserve blank lines", async () => {
+  const { plainTextToRichHtml } = await import("../src/lib/documents/rich-text");
+  assert.equal(plainTextToRichHtml("甲&<\"'>\r\n\n 乙 "), "<p>甲&amp;&lt;&quot;&#39;&gt;</p><p></p><p> 乙 </p>");
+});
+
+test("rich sanitizer rebuilds only allowed formatting and drops active content", async () => {
+  const { sanitizeRichHtml } = await import("../src/lib/documents/rich-text");
+  const html = '<p onclick="run()" style="color:red;text-align: center;"><b>甲</b><br/><i>乙</i></p>'
+    + '<ul><li style="text-align:right"><u>条款</u></li></ul><ol><li>付款</li></ol>'
+    + '<script>alert(1)</script><IFRAME>bad</IFRAME><style>bad</style><svg>bad</svg><object>bad</object>'
+    + '<img onerror="run()"><a href="javascript:run()">链接</a><span> &amp; </span>'
+    + '<p style="text-align:left url(javascript:x)">末尾</p>';
+  const clean = '<p style="text-align: center"><strong>甲</strong><br><em>乙</em></p>'
+    + '<ul><li style="text-align: right"><u>条款</u></li></ul><ol><li>付款</li></ol>链接 &amp; <p>末尾</p>';
+  assert.equal(sanitizeRichHtml(html), clean);
+  assert.equal(sanitizeRichHtml(clean), clean);
+  assert.equal(sanitizeRichHtml("<p> &nbsp;<br></p><script>bad</script>"), "");
+  assert.equal(sanitizeRichHtml("甲<<img>script>alert(1)"), "甲&lt;script>alert(1)");
+});
+
+test("rich selection prompts quote and truncate by code point and route with a linked contract", async () => {
+  const { buildSelectionAiPrompt } = await import("../src/lib/documents/rich-text");
+  const { routeIntent } = await import("../src/lib/ai/retrieval");
+  const ctx = { category: "saas" as const, stance: "甲方" as const };
+  const params = { clauseUid: "c5", clauseNumber: "第五条", clauseTitle: "付款", selectedText: "  " };
+  assert.equal(buildSelectionAiPrompt("check", params), null);
+  params.selectedText = ' "付款" ' + "甲".repeat(294) + "😀末尾";
+  const revise = buildSelectionAiPrompt("revise", params)!;
+  assert.ok(revise.includes(JSON.stringify('"付款" ').slice(1, -1)));
+  assert.match(revise, /😀/);
+  assert.doesNotMatch(revise, /末尾/);
+  assert.equal(routeIntent(revise, ctx).intent, "clause_revision");
+  params.selectedText = "合同变更须书面确认。";
+  const check = buildSelectionAiPrompt("check", params)!;
+  for (const value of ["c5", "第五条", "付款", "书面确认"]) assert.ok(check.includes(value));
+  assert.equal(routeIntent(check, ctx).intent, "playbook_review");
+});
+
+test("rich formatting alone persists sanitized HTML, conflicts on overlap and merges disjoint edits", async () => {
+  const { POST: revise } = await import("../src/app/api/contracts/[id]/revise/route");
+  const { GET } = await import("../src/app/api/contracts/[id]/route");
+  const ctx = context("cr1");
+  const detail = async () => (await (await GET(request("GET"), ctx)).json()).version;
+  const initial = await detail();
+  const { clauseUid, body } = initial.clauses[0];
+  const edit = (baseVersionId: string, ...changes: object[]) =>
+    revise(request("POST", { baseVersionId, changes }), ctx);
+  const clean = "<p><strong>" + body + "</strong></p>";
+  const change = { clauseUid, body, richHtml: '<p onclick="evil()"><strong>' + body + "</strong><script>bad</script></p>" };
+  assert.equal((await edit(initial.id, change)).status, 200);
+  const saved = await detail();
+  assert.equal(saved.clauses[0].richHtml, clean);
+  assert.equal(saved.clauses[0].body, body);
+  assert.equal(saved.versionNumber, initial.versionNumber + 1);
+  assert.equal((await edit(saved.id, change)).status, 200);
+  assert.equal((await edit(saved.id, { clauseUid, body })).status, 200);
+  assert.equal((await detail()).id, saved.id);
+  assert.equal((await edit(initial.id, { clauseUid, body, richHtml: "" })).status, 409);
+  assert.equal((await edit(initial.id, { clauseUid: "c2", body: "交付。", richHtml: "<u>交付。</u>" })).status, 200);
+  const merged = await detail();
+  assert.equal(merged.clauses[0].richHtml, clean);
+  assert.equal(merged.clauses[1].richHtml, "<u>交付。</u>");
+  assert.equal(merged.clauses[1].body, "交付。");
+  assert.equal((await edit(merged.id, { clauseUid, body, richHtml: "<br>" })).status, 200);
+  assert.equal((await detail()).clauses[0].richHtml, undefined);
+});
+
+test("rich formatting preserves human decisions on unchanged text", async () => {
+  const { GET } = await import("../src/app/api/contracts/[id]/route");
+  const { POST } = await import("../src/app/api/contracts/[id]/revise/route");
+  const { PATCH } = await import("../src/app/api/contracts/[id]/findings/[findingId]/route");
+  const ctx = context("cr1");
+  const detail = async () => (await GET(request("GET"), ctx)).json();
+  const { version, findings } = await detail();
+  const onClause = (item: { clauseUid: string }) => item.clauseUid === "c14";
+  const findingId = findings.find(onClause).id;
+  const decision = await PATCH(request("PATCH", { status: "ignored", baseVersionId: version.id }),
+    { params: Promise.resolve({ id: "cr1", findingId }) });
+  assert.equal(decision.status, 200);
+  const { clauseUid, body } = version.clauses.find(onClause);
+  const edit = await POST(request("POST", {
+    baseVersionId: version.id, changes: [{ clauseUid, body, richHtml: "<p>" + body + "</p>" }],
+  }), ctx);
+  assert.equal(edit.status, 200);
+  assert.equal((await detail()).findings.find(onClause).status, "ignored");
+});
+
+test("rich manual edit exports clean DOCX and AI replacement drops prior formatting", async () => {
+  const { GET } = await import("../src/app/api/contracts/[id]/route");
+  const { POST } = await import("../src/app/api/contracts/[id]/revise/route");
+  const { GET: download } = await import("../src/app/api/contracts/[id]/export/route");
+  const { extractRawText } = await import("mammoth");
+  const ctx = context("cr1");
+  const { version } = await (await GET(request("GET"), ctx)).json();
+  const body = "双方通过特快专递发送书面通知。";
+  const richHtml = "<p><strong>" + body + "</strong></p>";
+  const manual = await POST(request("POST", {
+    baseVersionId: version.id, changes: [{ clauseUid: "c13", body, richHtml }],
+  }), ctx);
+  assert.equal(manual.status, 200);
+  const saved = (await manual.json()).version;
+  assert.equal(saved.clauses[12].richHtml, richHtml);
+  const file = await download(request("GET", undefined, "http://localhost/api?format=docx-clean"), ctx);
+  assert.equal(file.status, 200);
+  const { value } = await extractRawText({ buffer: Buffer.from(await file.arrayBuffer()) });
+  assert.ok(value.includes(body));
+  assert.doesNotMatch(value, /<strong>/);
+  const ai = await POST(request("POST", {
+    mode: "ai", baseVersionId: saved.id, clauseUids: ["c13"],
+    instruction: "请修改第十三条：将「特快专递」改为「挂号信」",
+  }), ctx);
+  assert.equal(ai.status, 200);
+  const updated = (await (await GET(request("GET"), ctx)).json()).version;
+  assert.equal(updated.source, "ai_revision");
+  assert.match(updated.clauses[12].body, /挂号信/);
+  assert.equal(updated.clauses[12].richHtml, undefined);
 });

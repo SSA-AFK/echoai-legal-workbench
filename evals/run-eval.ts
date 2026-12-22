@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
-import { engineMode } from "../src/lib/llm";
-import { resetDbForTesting } from "../src/lib/db";
+import { engineMode } from "../src/lib/ai/llm";
+import { resetDbForTesting } from "../src/lib/db/client";
 import { POST as importContract } from "../src/app/api/contracts/route";
 import { POST as reviewContract } from "../src/app/api/contracts/[id]/review/route";
 import type { ReviewFindingRecord } from "../src/lib/types";

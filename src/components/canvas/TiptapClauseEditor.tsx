@@ -1,0 +1,137 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import Underline from "@tiptap/extension-underline";
+import TextAlign from "@tiptap/extension-text-align";
+import Placeholder from "@tiptap/extension-placeholder";
+import { buildSelectionAiPrompt, plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text";
+
+export type ClauseDraft = { body: string; richHtml?: string };
+
+interface Props {
+  clauseUid: string;
+  clauseNumber: string;
+  clauseTitle: string;
+  initialBody: string;
+  initialRichHtml?: string;
+  autoFocus: boolean;
+  busyAi: boolean;
+  onChange: (draft: ClauseDraft) => void;
+  onFocusEditor: (editor: Editor | null) => void;
+  onSelectionAiAction: (prompt: string) => void;
+}
+
+const extensions = [
+  StarterKit.configure({
+    codeBlock: false, blockquote: false, heading: false, horizontalRule: false,
+    code: false, strike: false, link: false, underline: false,
+  }),
+  Underline,
+  TextAlign.configure({ types: ["paragraph", "listItem"] }),
+  Placeholder.configure({ placeholder: "请输入条款正文…" }),
+];
+
+export function MarkButtons({ editor }: { editor: Editor | null }) {
+  return (
+    <>
+      {([
+        ["bold", "加粗 (Ctrl+B)", <b key="b">B</b>, "toggleBold"],
+        ["italic", "斜体 (Ctrl+I)", <i key="i">I</i>, "toggleItalic"],
+        ["underline", "下划线 (Ctrl+U)", <u key="u">U</u>, "toggleUnderline"],
+      ] as const).map(([mark, label, icon, command]) => (
+        <button key={mark} type="button" title={label} aria-label={label}
+          className="clause-format font-serif" disabled={!editor} aria-pressed={editor?.isActive(mark)}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => editor?.chain().focus()[command]().run()}>
+          {icon}
+        </button>
+      ))}
+    </>
+  );
+}
+
+export function TiptapClauseEditor({
+  initialBody, initialRichHtml, clauseUid, clauseNumber, clauseTitle,
+  autoFocus, busyAi, onChange, onFocusEditor, onSelectionAiAction,
+}: Props) {
+  const container = useRef<HTMLDivElement>(null);
+  const [{ content, originalBody }] = useState(() => ({
+    content: sanitizeRichHtml(initialRichHtml || "") || plainTextToRichHtml(initialBody),
+    originalBody: initialBody,
+  }));
+  const initialHtml = useRef<string | null>(null);
+  const [bubble, setBubble] = useState<{ left: number; top: number; selectedText: string } | null>(null);
+
+  function syncSelection({ editor }: { editor: Editor }) {
+    if (!editor.isFocused || !container.current) return;
+    onFocusEditor(editor);
+    const { from, to } = editor.state.selection;
+    const selectedText = editor.state.doc.textBetween(from, to, "\n", "\n");
+    if (!selectedText.trim()) return setBubble(null);
+    const start = editor.view.coordsAtPos(from);
+    const end = editor.view.coordsAtPos(to);
+    const box = container.current.getBoundingClientRect();
+    const scale = box.width / container.current.offsetWidth || 1;
+    setBubble({
+      selectedText,
+      left: ((start.left + end.right) / 2 - box.left) / scale,
+      top: (start.top - box.top) / scale,
+    });
+  }
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions,
+    content,
+    parseOptions: { preserveWhitespace: "full" },
+    autofocus: autoFocus ? "start" : false,
+    editorProps: {
+      attributes: { role: "textbox", "aria-multiline": "true", "aria-label": clauseNumber + " " + clauseTitle },
+    },
+    onCreate: ({ editor }) => { initialHtml.current = editor.getHTML(); },
+    onTransaction: syncSelection,
+    onFocus: syncSelection,
+    onBlur: () => {
+      setBubble(null);
+      onFocusEditor(null);
+    },
+    onUpdate: ({ editor }) => {
+      const html = editor.getHTML();
+      // Undo can restore the original document with different HTML entity spelling.
+      if (html === initialHtml.current) {
+        onChange({ body: originalBody, richHtml: content });
+        return;
+      }
+      const { doc } = editor.state;
+      onChange({
+        body: doc.textBetween(0, doc.content.size, "\n", "\n"),
+        richHtml: sanitizeRichHtml(html),
+      });
+    },
+  });
+
+  function requestAi(mode: "revise" | "check") {
+    if (!bubble || busyAi) return;
+    const prompt = buildSelectionAiPrompt(mode, { clauseNumber, clauseTitle, clauseUid, selectedText: bubble.selectedText });
+    if (prompt) onSelectionAiAction(prompt);
+  }
+
+  return (
+    <div className="relative" ref={container}>
+      <EditorContent editor={editor} />
+      {editor && bubble && (
+        <div role="toolbar" aria-label="选中文字操作"
+          className="absolute z-20 flex items-center gap-0.5 rounded-lg border border-[#dfe3e9] bg-white p-1 shadow-lg font-sans whitespace-nowrap -translate-x-1/2 -translate-y-full"
+          style={{ top: bubble.top - 6, left: `clamp(115px, ${bubble.left}px, 100% - 115px)` }}
+          onMouseDown={event => event.preventDefault()}>
+          <MarkButtons editor={editor} />
+          <span className="mx-1 h-4 w-px bg-[#dfe3e9]" />
+          <button type="button" className="clause-format" disabled={busyAi} onClick={() => requestAi("revise")}>AI 改写</button>
+          <button type="button" className="clause-format" disabled={busyAi} onClick={() => requestAi("check")}>查红线</button>
+        </div>
+      )}
+    </div>
+  );
+}

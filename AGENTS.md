@@ -12,16 +12,17 @@
 5. **可信 AI 双校验**：所有大模型结构化输出必须经 `zod` 校验（失败重试一次）+ `Citation Grounding`（验证 `originalExcerpt` 真实存在于目标 `clauseUid` 正文）+ 非目标关键实体（金额/主体/条款号）误改检测。
 
 ## 3. 目录结构约定
-- `src/lib/db.ts`：SQLite（`node:sqlite`）初始化、表结构与 FTS5 索引管理。
-- `src/lib/seed.ts`：4 类企业法务合同（含 `cr1` 14 条完整协议与 3 个历史版本）、只读知识库与 Playbook 红/黄/绿规则初始化。
-- `src/lib/parser.ts`：`.docx` / `.pdf` / `.txt` 脏合同去噪、条款树切分与稳定 `clauseUid` 锚定。
-- `src/lib/diff.ts`：中文词素级 Diff（`Intl.Segmenter('zh-CN') + diffArrays`），前端 A4 画布与 `.docx` 导出共用单一 Token 源。
-- `src/lib/retrieval.ts`：中文二元组 FTS5 检索 + Intent Router + Playbook 规则匹配。
-- `src/lib/llm.ts`：单一 `LLMClient` 边界（OpenAI 兼容接口 / 默认 DeepSeek；无 Key 自动降级为带标识的离线确定性引擎）。
-- `src/lib/exporter.ts`：真实 `.docx`（红删绿增修订稿 / 干净终稿）与归档 HTML/PDF 导出。
+- `src/lib/types.ts`、`src/lib/http.ts`：核心领域类型与 API Route HTTP 工具（错误封装、参数校验、管理员鉴权）。
+- `src/lib/db/`：SQLite（`node:sqlite`）初始化与 FTS5 索引（`client.ts`）、通用存储/审计辅助（`store.ts`）、4 类合同与知识库种子数据（`seed.ts`、`seed-knowledge.ts`、`seed-contracts.json`）。
+- `src/lib/documents/`：脏合同解析与稳定 `clauseUid` 切分（`parser.ts`）、中文词素级 Diff（`diff.ts`）、`.docx`/HTML 导出（`exporter.ts`）、富文本净化与选区提示词构造（`rich-text.ts`）。
+- `src/lib/domain/`：业务领域服务——合同与乐观锁合并（`contracts.ts`）、Playbook 审查（`review.ts`）、条款修订（`revision.ts`）、会话与消息（`conversations.ts`）、知识库/规则/QA 维护（`knowledge.ts`）。
+- `src/lib/ai/`：单一 `LLMClient` 边界（`llm.ts`）、双层 FTS5 检索与 Intent Router（`retrieval.ts`）、结构化分块与中文二元组索引（`indexing.ts`）、法务技能调度（`legal-skills.ts`）。
+- `src/lib/client/api-client.ts`：前端统一 HTTP/NDJSON 流式客户端（浏览器安全，零服务端依赖）。
+- `src/components/`：按功能域拆分的 React 客户端组件目录（`workbench/`、`canvas/`、`ledger/`、`knowledge/`、`modals/`、`layout/`、`saved/`、`shared/`）。
+- `src/types/vendor.d.ts`：第三方无类型库的环境声明。
 - `src/app/api/**`：Next.js App Router API Route Handlers（主测试接缝）。
 - `tests/api-and-rules.test.ts`：基于 `:memory:` SQLite 的 Route Handler 与业务红线自动化测试。
-- `evals/run-eval.ts`：基于 Golden Dataset 的离线评测脚本（Offline Eval Harness）。
+- `evals/run-eval.ts`、`evals/run-retrieval-eval.ts`：基于 Golden Dataset 的离线评测脚本（Offline Eval Harness）。
 
 ## 4. 常用开发与验收命令
 ```powershell

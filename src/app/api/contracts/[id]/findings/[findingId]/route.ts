@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { applyChanges, contractById, ensureEditable, findingsFor } from "@/lib/contracts";
-import { getDb, transaction } from "@/lib/db";
+import { applyChanges, contractById, ensureEditable, findingsFor } from "@/lib/domain/contracts";
+import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond, type RouteContext } from "@/lib/http";
-import { audit, encode, now, preferences } from "@/lib/store";
+import { audit, encode, now, preferences } from "@/lib/db/store";
 
 const schema = z.object({
   status: z.enum(["accepted", "ignored"]), applySuggestion: z.boolean().default(false), baseVersionId: nonempty.optional(),

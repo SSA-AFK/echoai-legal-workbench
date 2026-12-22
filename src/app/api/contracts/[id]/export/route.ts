@@ -1,8 +1,8 @@
-import { auditFor, contractById, findingsFor, versionById } from "@/lib/contracts";
-import { diffClauses } from "@/lib/diff";
-import { exportDocument } from "@/lib/exporter";
+import { auditFor, contractById, findingsFor, versionById } from "@/lib/domain/contracts";
+import { diffClauses } from "@/lib/documents/diff";
+import { exportDocument } from "@/lib/documents/exporter";
 import { formats, respond, type RouteContext } from "@/lib/http";
-import { audit, preferences } from "@/lib/store";
+import { audit, preferences } from "@/lib/db/store";
 
 export function GET(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {

@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb } from "@/lib/db/client";
 import { HttpError, respond, type RouteContext } from "@/lib/http";
 
 export function DELETE(_request: Request, context: RouteContext): Promise<Response> {

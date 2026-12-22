@@ -661,3 +661,58 @@ textarea {
 .st-switch[aria-checked="true"]::after {
   transform: translateX(16px);
 }
+
+.docx-page .cr-clause :is(.tiptap-clause-content, .ProseMirror) {
+  color: #111;
+  line-height: 1.92;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.cr-clause :is(.tiptap-clause-content, .ProseMirror) p {
+  min-height: 1.92em;
+  text-indent: 2em;
+}
+.cr-clause :is(.tiptap-clause-content, .ProseMirror) p + p { margin-top: 0.25em; }
+.cr-clause :is(.tiptap-clause-content, .ProseMirror) :is(li p, p[style*="center"], p[style*="right"]) {
+  text-indent: 0;
+}
+.cr-clause ul { list-style: disc; padding-left: 2em; }
+.cr-clause ol { list-style: decimal; padding-left: 2em; }
+.cr-clause li { display: list-item; }
+.cr-clause strong { font-weight: 700; }
+.cr-clause em { font-style: italic; }
+.cr-clause u { text-decoration: underline; text-underline-offset: 0.15em; }
+.docx-page .cr-clause .ProseMirror:focus {
+  outline: 1px solid rgba(0, 125, 81, 0.5);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+.cr-clause .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: #737d87;
+}
+.clause-format {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: #374151;
+  font-size: 13px;
+  cursor: pointer;
+}
+.clause-format:enabled:hover { background: #ebeff2; }
+.clause-format[aria-pressed="true"] {
+  background: #f3f9f6;
+  border-color: rgba(0, 125, 81, 0.3);
+  color: #007d51;
+}
+.clause-format:focus-visible { outline: 2px solid var(--primary); }
+.clause-format:disabled { opacity: 0.4; cursor: not-allowed; }

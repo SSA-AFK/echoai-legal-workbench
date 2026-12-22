@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { formats, nonempty, readJson, respond, stance } from "@/lib/http";
-import { audit, encode, preferences } from "@/lib/store";
+import { audit, encode, preferences } from "@/lib/db/store";
 
 const writable = z.object({
   name: nonempty.max(100), email: z.union([z.literal(""), z.string().email()]), company: z.string().max(300),

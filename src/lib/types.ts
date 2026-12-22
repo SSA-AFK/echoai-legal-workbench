@@ -50,6 +50,8 @@ export interface ContractRecord {
   meta: ContractMeta;
   createdAt: string;
   updatedAt: string;
+  previewClauses?: Array<{ clauseNumber: string; title: string; body: string }>;
+  reviewStats?: { total: number; resolved: number; pendingHigh: number; completionPct: number; reviewed: boolean };
 }
 
 export interface ContractVersionRecord {
@@ -190,8 +192,11 @@ export interface HitTestChunkResult {
   kbName: string;
   category: string;
   excerpt: string;
+  headingPath?: string;
   score: number;
   rawBm25: number;
+  coarseRank?: number;
+  rerankScore?: number;
   matchedTerms: string[];
 }
 
@@ -212,6 +217,8 @@ export interface HitTestResponse {
   chunks: HitTestChunkResult[];
   rules: HitTestRuleResult[];
   durationMs: number;
+  retrievalMode?: "fts_only" | "fts_plus_rerank";
+  coarseCandidateCount?: number;
 }
 
 export interface CitationItem {
@@ -233,6 +240,7 @@ export interface MessageRecord {
   steps: string[];
   warnings: string[];
   durationSec: number | null;
+  reviewFindingIds?: string[];
   createdAt: string;
 }
 

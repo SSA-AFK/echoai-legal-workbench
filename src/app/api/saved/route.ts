@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond } from "@/lib/http";
-import { encode, id, now, rows } from "@/lib/store";
+import { encode, id, now, rows } from "@/lib/db/store";
 import type { SavedTurnRecord } from "@/lib/types";
 
 const schema = z.object({ conversationId: nonempty.nullable().default(null), question: nonempty, answer: nonempty });

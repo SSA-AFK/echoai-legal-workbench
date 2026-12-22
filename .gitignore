@@ -9,3 +9,5 @@ data/uploads/
 tsconfig.tsbuildinfo
 evals/latest-report.json
 evals/latest-report.md
+evals/latest-retrieval-report.md
+.scratch/

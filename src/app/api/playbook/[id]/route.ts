@@ -1,7 +1,7 @@
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond, type RouteContext } from "@/lib/http";
-import { libraryName, ruleById, ruleInput } from "@/lib/knowledge";
-import { audit, encode, now } from "@/lib/store";
+import { libraryName, ruleById, ruleInput } from "@/lib/domain/knowledge";
+import { audit, encode, now } from "@/lib/db/store";
 
 export function PATCH(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {

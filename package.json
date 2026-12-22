@@ -8,10 +8,19 @@
     "start": "next start -p 3001",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/api-and-rules.test.ts",
-    "db:seed": "tsx src/lib/seed.ts",
-    "eval": "tsx evals/run-eval.ts"
+    "db:seed": "tsx scripts/seed-db.ts",
+    "eval": "tsx evals/run-eval.ts",
+    "eval:retrieval": "tsx evals/run-retrieval-eval.ts"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.110",
+    "@tiptap/extension-placeholder": "^3.35.3",
+    "@tiptap/extension-text-align": "^3.35.3",
+    "@tiptap/extension-underline": "^3.35.3",
+    "@tiptap/pm": "^3.35.3",
+    "@tiptap/react": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "ai": "^7.1.16",
     "diff": "^7.0.0",
     "docx": "^9.5.0",
     "lucide-react": "^0.511.0",

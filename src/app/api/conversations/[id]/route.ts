@@ -1,4 +1,4 @@
-import { conversationById, messagesFor } from "@/lib/conversations";
+import { conversationById, messagesFor } from "@/lib/domain/conversations";
 import { respond, type RouteContext } from "@/lib/http";
 
 export function GET(_request: Request, context: RouteContext): Promise<Response> {

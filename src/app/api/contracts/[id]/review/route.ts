@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { contractById } from "@/lib/contracts";
-import { getDb, transaction } from "@/lib/db";
+import { contractById } from "@/lib/domain/contracts";
+import { getDb, transaction } from "@/lib/db/client";
 import { category, readJson, respond, stance, type RouteContext } from "@/lib/http";
-import { persistReview, prepareReview } from "@/lib/review";
+import { persistReview, prepareReview } from "@/lib/domain/review";
 
 const schema = z.object({ category: category.optional(), stance: stance.optional() });
 

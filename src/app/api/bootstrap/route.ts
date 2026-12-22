@@ -1,13 +1,14 @@
-import { listConversations } from "@/lib/conversations";
-import { listKnowledge, listQaEntries } from "@/lib/knowledge";
-import { engineMode } from "@/lib/llm";
-import { rows, preferences } from "@/lib/store";
+import { listContractSummaries } from "@/lib/domain/contracts";
+import { listConversations } from "@/lib/domain/conversations";
+import { listKnowledge, listQaEntries } from "@/lib/domain/knowledge";
+import { engineMode } from "@/lib/ai/llm";
+import { rows, preferences } from "@/lib/db/store";
 
 export const runtime = "nodejs";
 
 export function GET(): Response {
   return Response.json({
-    contracts: rows("SELECT data FROM contracts ORDER BY rowid"),
+    contracts: listContractSummaries(),
     conversations: listConversations(),
     kbs: listKnowledge().kbs,
     playbookRules: rows("SELECT data FROM playbook_rules ORDER BY rowid"),

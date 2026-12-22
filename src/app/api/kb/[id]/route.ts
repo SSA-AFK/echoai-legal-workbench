@@ -1,8 +1,8 @@
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond, type RouteContext } from "@/lib/http";
-import { removeChunks } from "@/lib/indexing";
-import { documentById, documentInput, libraryName, writeDocument } from "@/lib/knowledge";
-import { audit, now } from "@/lib/store";
+import { removeChunks } from "@/lib/ai/indexing";
+import { documentById, documentInput, libraryName, writeDocument } from "@/lib/domain/knowledge";
+import { audit, now } from "@/lib/db/store";
 
 export function PATCH(request: Request, context: RouteContext): Promise<Response> {
   return respond(async () => {

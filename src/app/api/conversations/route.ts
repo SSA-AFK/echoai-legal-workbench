@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { nonempty, readJson, respond } from "@/lib/http";
-import { contractById } from "@/lib/contracts";
-import { listConversations } from "@/lib/conversations";
-import { encode, id, now } from "@/lib/store";
+import { contractById } from "@/lib/domain/contracts";
+import { listConversations } from "@/lib/domain/conversations";
+import { encode, id, now } from "@/lib/db/store";
 import type { ConversationRecord } from "@/lib/types";
 
 const schema = z.object({ title: nonempty.max(200).default("新会话"), contractId: nonempty.nullable().default(null) });

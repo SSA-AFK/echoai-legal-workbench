@@ -1,7 +1,7 @@
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { readJson, requireAdmin, respond } from "@/lib/http";
-import { libraryName, ruleInput } from "@/lib/knowledge";
-import { audit, encode, id, now, rows } from "@/lib/store";
+import { libraryName, ruleInput } from "@/lib/domain/knowledge";
+import { audit, encode, id, now, rows } from "@/lib/db/store";
 
 export function GET(): Response {
   return Response.json({ playbookRules: rows("SELECT data FROM playbook_rules ORDER BY rowid") });

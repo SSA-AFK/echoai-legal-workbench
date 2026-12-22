@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { contractById, findingsFor, updateContract, versionById } from "@/lib/contracts";
-import { getDb, transaction } from "@/lib/db";
+import { contractById, findingsFor, updateContract, versionById } from "@/lib/domain/contracts";
+import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond, type RouteContext } from "@/lib/http";
-import { audit, now } from "@/lib/store";
+import { audit, now } from "@/lib/db/store";
 
 const schema = z.object({ action: z.enum(["confirm_lock", "save_draft", "discard"]), baseVersionId: nonempty.optional() });
 

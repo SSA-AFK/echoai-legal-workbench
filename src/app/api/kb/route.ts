@@ -1,10 +1,10 @@
 import { extname } from "node:path";
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, readJson, requireAdmin, respond } from "@/lib/http";
-import { documentInput, libraryName, listKnowledge, writeDocument } from "@/lib/knowledge";
-import { extractDocument } from "@/lib/parser";
-import { searchKnowledge } from "@/lib/retrieval";
-import { audit, id, now } from "@/lib/store";
+import { documentInput, libraryName, listKnowledge, writeDocument } from "@/lib/domain/knowledge";
+import { extractDocument } from "@/lib/documents/parser";
+import { searchKnowledge } from "@/lib/ai/retrieval";
+import { audit, id, now } from "@/lib/db/store";
 
 export function GET(request: Request): Response {
   const query = new URL(request.url).searchParams.get("q");

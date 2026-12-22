@@ -1,7 +1,7 @@
-import { getDb, transaction } from "@/lib/db";
+import { getDb, transaction } from "@/lib/db/client";
 import { readJson, respond } from "@/lib/http";
-import { libraryName, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/knowledge";
-import { audit, id, now, preferences } from "@/lib/store";
+import { libraryName, listQaEntries, qaSubmitInput, writeQaEntry } from "@/lib/domain/knowledge";
+import { audit, id, now, preferences } from "@/lib/db/store";
 import type { KbQaEntryRecord } from "@/lib/types";
 
 export const runtime = "nodejs";
