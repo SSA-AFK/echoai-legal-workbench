@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { prepareCached } from "@/lib/db/cache";
 import type { KbDocumentRecord, KbQaEntryRecord } from "@/lib/types";
 
 export interface DocumentChunk {
@@ -17,13 +18,52 @@ const articleRe = /^(?:#{1,6}\s+)?(第\s*[一二三四五六七八九十百零�
 const cnListHeadingRe = /^([一二三四五六七八九十]+、\s*[^。；！？]{1,36})$/u;
 const numHeadingRe = /^(\d{1,3}(?:\.\d{1,3})?[、．.]\s*[^。；！？]{1,36})$/u;
 
+const TOKEN_WORD_RE = /\p{Script=Han}+|[a-z0-9]+/gu;
+
+function hasSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+function codePointLen(text: string): number {
+  let surrogates = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) surrogates++;
+  }
+  return text.length - surrogates;
+}
+
 export function tokenize(text: string): string[] {
-  const words = text.normalize("NFKC").toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) ?? [];
-  return words.flatMap(word => {
-    if (!/^\p{Script=Han}/u.test(word)) return [word];
-    const chars = [...word];
-    return chars.flatMap((char, index) => index + 1 < chars.length ? [char, char + chars[index + 1]] : [char]);
-  });
+  const normalized = text.normalize("NFKC").toLowerCase();
+  const out: string[] = [];
+  TOKEN_WORD_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TOKEN_WORD_RE.exec(normalized)) !== null) {
+    const word = match[0];
+    const c0 = word.charCodeAt(0);
+    if ((c0 >= 97 && c0 <= 122) || (c0 >= 48 && c0 <= 57)) {
+      out.push(word);
+      continue;
+    }
+    if (!hasSurrogate(word)) {
+      const len = word.length;
+      for (let i = 0; i < len; i++) {
+        out.push(word[i]);
+        if (i + 1 < len) out.push(word.slice(i, i + 2));
+      }
+    } else {
+      const chars = [...word];
+      for (let i = 0; i < chars.length; i++) {
+        out.push(chars[i]);
+        if (i + 1 < chars.length) out.push(chars[i] + chars[i + 1]);
+      }
+    }
+  }
+  return out;
 }
 
 function detectHeading(line: string, hasArticles: boolean): { level: number; heading: string; inlineBody: string } | null {
@@ -72,7 +112,7 @@ function detectHeading(line: string, hasArticles: boolean): { level: number; hea
 function splitLongText(text: string, maxChars = DEFAULT_MAX_CHUNK_CHARS, overlap = DEFAULT_OVERLAP_CHARS): string[] {
   const cleaned = text.trim();
   if (!cleaned) return [];
-  if ([...cleaned].length <= maxChars) return [cleaned];
+  if (codePointLen(cleaned) <= maxChars) return [cleaned];
 
   // Split by sentence-ending punctuation while keeping delimiters attached.
   const sentences = cleaned
@@ -82,6 +122,7 @@ function splitLongText(text: string, maxChars = DEFAULT_MAX_CHUNK_CHARS, overlap
 
   const chunks: string[] = [];
   let buffer = "";
+  let bufferLen = 0;
 
   const pushOversized = (segment: string) => {
     const chars = [...segment];
@@ -93,23 +134,32 @@ function splitLongText(text: string, maxChars = DEFAULT_MAX_CHUNK_CHARS, overlap
   };
 
   for (const sentence of sentences) {
-    const sentenceLen = [...sentence].length;
+    const sentenceLen = codePointLen(sentence);
     if (sentenceLen > maxChars) {
       if (buffer) {
         chunks.push(buffer.trim());
         buffer = "";
+        bufferLen = 0;
       }
       pushOversized(sentence);
       continue;
     }
 
-    const candidate = buffer ? `${buffer}\n${sentence}` : sentence;
-    if ([...candidate].length <= maxChars) {
-      buffer = candidate;
+    const nextLen = buffer ? bufferLen + 1 + sentenceLen : sentenceLen;
+    if (nextLen <= maxChars) {
+      buffer = buffer ? `${buffer}\n${sentence}` : sentence;
+      bufferLen = nextLen;
     } else {
       if (buffer) chunks.push(buffer.trim());
-      const tail = [...buffer].slice(-overlap).join("").trim();
-      buffer = tail && [...`${tail}\n${sentence}`].length <= maxChars ? `${tail}\n${sentence}` : sentence;
+      const tail = (hasSurrogate(buffer) ? [...buffer].slice(-overlap).join("") : buffer.slice(-overlap)).trim();
+      const tailLen = tail ? codePointLen(tail) : 0;
+      if (tail && tailLen + 1 + sentenceLen <= maxChars) {
+        buffer = `${tail}\n${sentence}`;
+        bufferLen = tailLen + 1 + sentenceLen;
+      } else {
+        buffer = sentence;
+        bufferLen = sentenceLen;
+      }
     }
   }
 
@@ -199,27 +249,36 @@ export function extractHeadingPath(chunkContent: string): string {
   return match ? match[1] : "";
 }
 
+const DELETE_CHUNKS_FTS_SQL = "DELETE FROM kb_chunks_fts WHERE chunk_id IN (SELECT id FROM kb_chunks WHERE document_id = ?)";
+const DELETE_CHUNKS_SQL = "DELETE FROM kb_chunks WHERE document_id = ?";
+const INSERT_CHUNK_SQL = "INSERT INTO kb_chunks VALUES (?, ?, ?)";
+const INSERT_CHUNK_FTS_SQL = "INSERT INTO kb_chunks_fts VALUES (?, ?, ?)";
+const DELETE_QA_FTS_SQL = "DELETE FROM kb_qa_fts WHERE qa_id = ?";
+const INSERT_QA_FTS_SQL = "INSERT INTO kb_qa_fts VALUES (?, ?, ?)";
+
 export function removeChunks(db: DatabaseSync, documentId: string): void {
-  db.prepare("DELETE FROM kb_chunks_fts WHERE chunk_id IN (SELECT id FROM kb_chunks WHERE document_id = ?)").run(documentId);
-  db.prepare("DELETE FROM kb_chunks WHERE document_id = ?").run(documentId);
+  prepareCached(db, DELETE_CHUNKS_FTS_SQL).run(documentId);
+  prepareCached(db, DELETE_CHUNKS_SQL).run(documentId);
 }
 
 export function indexDocument(db: DatabaseSync, document: KbDocumentRecord): void {
   removeChunks(db, document.id);
   if (document.status !== "parsed") return;
-  const insertChunk = db.prepare("INSERT INTO kb_chunks VALUES (?, ?, ?)");
-  const insertFts = db.prepare("INSERT INTO kb_chunks_fts VALUES (?, ?, ?)");
+  const insertChunk = prepareCached(db, INSERT_CHUNK_SQL);
+  const insertFts = prepareCached(db, INSERT_CHUNK_FTS_SQL);
   const chunks = chunkLegalDocument(document.content);
-  chunks.forEach((chunk, index) => {
+  const docTitleTokens = tokenize(document.title).join(" ");
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index];
     const chunkId = `${document.id}:${index}`;
-    const titleForIndex = chunk.headingPath ? `${document.title} ${chunk.headingPath}` : document.title;
+    const titleTokens = chunk.headingPath ? `${docTitleTokens} ${tokenize(chunk.headingPath).join(" ")}` : docTitleTokens;
     insertChunk.run(chunkId, document.id, chunk.content);
-    insertFts.run(chunkId, tokenize(titleForIndex).join(" "), tokenize(chunk.content).join(" "));
-  });
+    insertFts.run(chunkId, titleTokens, tokenize(chunk.content).join(" "));
+  }
 }
 
 export function reindexAllDocuments(db: DatabaseSync): number {
-  const docs = db.prepare("SELECT data FROM kb_documents ORDER BY rowid").all() as Array<{ data: string }>;
+  const docs = prepareCached(db, "SELECT data FROM kb_documents ORDER BY rowid").all() as Array<{ data: string }>;
   for (const row of docs) {
     indexDocument(db, JSON.parse(row.data) as KbDocumentRecord);
   }
@@ -227,13 +286,13 @@ export function reindexAllDocuments(db: DatabaseSync): number {
 }
 
 export function removeQaIndex(db: DatabaseSync, qaId: string): void {
-  db.prepare("DELETE FROM kb_qa_fts WHERE qa_id = ?").run(qaId);
+  prepareCached(db, DELETE_QA_FTS_SQL).run(qaId);
 }
 
 export function indexQaEntry(db: DatabaseSync, entry: KbQaEntryRecord): void {
   removeQaIndex(db, entry.id);
   if (entry.status !== "approved") return;
-  db.prepare("INSERT INTO kb_qa_fts VALUES (?, ?, ?)").run(
+  prepareCached(db, INSERT_QA_FTS_SQL).run(
     entry.id,
     tokenize(entry.question).join(" "),
     tokenize(entry.answer).join(" ")

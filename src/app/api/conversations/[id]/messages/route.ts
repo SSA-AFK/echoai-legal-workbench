@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { applyChanges, contractById } from "@/lib/domain/contracts";
-import { conversationById, insertMessage, messagesFor } from "@/lib/domain/conversations";
+import { conversationById, insertMessage, recentMessagesFor } from "@/lib/domain/conversations";
+import { prepareCached } from "@/lib/db/cache";
 import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond, type RouteContext } from "@/lib/http";
 import { persistReview } from "@/lib/domain/review";
@@ -61,7 +62,7 @@ function commitTurn(
     insertMessage(userMessage);
     insertMessage(message);
     const updated = { ...conversationById(conversationId), groupLabel: "今天" as const, updatedAt: timestamp };
-    getDb().prepare("UPDATE conversations SET data = ? WHERE id = ?").run(encode(updated), conversationId);
+    prepareCached(getDb(), "UPDATE conversations SET data = ? WHERE id = ?").run(encode(updated), conversationId);
     return {
       conversation: updated,
       message,
@@ -80,8 +81,7 @@ export function POST(request: Request, context: RouteContext): Promise<Response>
     const input = await readJson(request, schema);
     const conversation = conversationById(conversationId);
     const contract = conversation.contractId ? contractById(conversation.contractId) : undefined;
-    const history = messagesFor(conversationId)
-      .slice(-12)
+    const history = recentMessagesFor(conversationId, 12)
       .map(({ role, content }) => ({ role, content }));
 
     const wantsStream =

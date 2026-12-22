@@ -39,6 +39,22 @@ import {
 } from "./nav-state";
 import { WorkbenchHomeView } from "./WorkbenchHomeView";
 
+function mergeMessagesById(prev: MessageRecord[], incoming: MessageRecord[]): MessageRecord[] {
+  if (!incoming.length) return prev;
+  const byId = new Map<string, number>();
+  const next = [...prev];
+  for (let i = 0; i < next.length; i++) byId.set(next[i].id, i);
+  for (const msg of incoming) {
+    const idx = byId.get(msg.id);
+    if (idx !== undefined) next[idx] = msg;
+    else {
+      byId.set(msg.id, next.length);
+      next.push(msg);
+    }
+  }
+  return next;
+}
+
 export function EchoWorkbench() {
   const [loading, setLoading] = useState(true);
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
@@ -56,6 +72,7 @@ export function EchoWorkbench() {
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [composerText, setComposerText] = useState("");
   const [busyAi, setBusyAi] = useState(false);
+  const [streamingConvId, setStreamingConvId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [activeSkillLabel, setActiveSkillLabel] = useState<string | null>(null);
   const [liveDiffPreview, setLiveDiffPreview] = useState<LiveDiffPreview | null>(null);
@@ -125,41 +142,50 @@ export function EchoWorkbench() {
     }
   }, []);
 
-  const loadContractDetail = useCallback(async (contractId: string, versionId?: string) => {
-    try {
-      const data = await apiClient.getContractDetail(contractId, versionId);
-      setActiveDetail(data);
-      setConflict(null);
-    } catch {
-      // ignore failed detail load
-    }
-  }, []);
+  const loadContractDetail = useCallback(
+    async (contractId: string, versionId?: string, expectedContractId?: string) => {
+      const seq = navRequestSeqRef.current;
+      try {
+        const data = await apiClient.getContractDetail(contractId, versionId);
+        if (navRequestSeqRef.current !== seq) return;
+        if (expectedContractId && navSnapshotRef.current.contractId !== expectedContractId) return;
+        setActiveDetail(data);
+        setConflict(null);
+      } catch {
+        // ignore failed detail load
+      }
+    },
+    []
+  );
 
   const loadConversation = useCallback(
-    async (convId: string) => {
+    async (convId: string): Promise<string | null> => {
       const seq = ++navRequestSeqRef.current;
       try {
         const data = await apiClient.getConversation(convId);
-        if (navRequestSeqRef.current !== seq) return;
+        if (navRequestSeqRef.current !== seq) return null;
         let detailData: ContractDetailBundle | null = null;
         if (data.conversation?.contractId) {
           try {
             detailData = await apiClient.getContractDetail(data.conversation.contractId);
-            if (navRequestSeqRef.current !== seq) return;
+            if (navRequestSeqRef.current !== seq) return null;
           } catch {
-            if (navRequestSeqRef.current !== seq) return;
+            if (navRequestSeqRef.current !== seq) return null;
             showToast("关联的合同详情加载失败，已清空右侧画布");
           }
         }
         setActiveConvId(convId);
         setMessages(data.messages || []);
         setActiveDetail(detailData);
+        navSnapshotRef.current = { view: "chat", convId, contractId: detailData?.contract.id ?? null };
         if (!detailData) setCanvasExpanded(false);
         setConflict(null);
         setView("chat");
+        return detailData?.contract.id ?? null;
       } catch {
-        if (navRequestSeqRef.current !== seq) return;
+        if (navRequestSeqRef.current !== seq) return null;
         showToast("加载会话失败");
+        return null;
       }
     },
     [showToast]
@@ -175,8 +201,13 @@ export function EchoWorkbench() {
       const availableConvs = new Set((data?.conversations || []).map((c) => c.id));
 
       if (savedNav.view === "chat" && savedNav.convId && availableConvs.has(savedNav.convId)) {
-        await loadConversation(savedNav.convId);
-        if (!cancelled && savedNav.contractId && availableContracts.has(savedNav.contractId)) {
+        const loadedContractId = await loadConversation(savedNav.convId);
+        if (
+          !cancelled &&
+          savedNav.contractId &&
+          savedNav.contractId !== loadedContractId &&
+          availableContracts.has(savedNav.contractId)
+        ) {
           await loadContractDetail(savedNav.contractId);
         }
       } else if (savedNav.view === "ledger" || savedNav.view === "kb" || savedNav.view === "saved") {
@@ -222,39 +253,48 @@ export function EchoWorkbench() {
 
       void (async () => {
         const current = navSnapshotRef.current;
+        const desiredContractId = target.view === "home" || target.view === "chat" ? target.contractId : null;
+        const needConvFetch = Boolean(target.view === "chat" && target.convId && target.convId !== current.convId);
+        const needDetailFetch = Boolean(desiredContractId && current.contractId !== desiredContractId);
+
+        const [convResult, detailResult] = await Promise.all([
+          needConvFetch
+            ? apiClient.getConversation(target.convId!).then(
+                (convData) => ({ ok: true as const, convData }),
+                () => ({ ok: false as const, convData: null })
+              )
+            : Promise.resolve(null),
+          needDetailFetch
+            ? apiClient.getContractDetail(desiredContractId!).then(
+                (detailData) => ({ ok: true as const, detailData }),
+                () => ({ ok: false as const, detailData: null })
+              )
+            : Promise.resolve(null),
+        ]);
+        if (navRequestSeqRef.current !== seq) return;
+
         let nextConvId: string | null = null;
         let nextMessages: MessageRecord[] | null = null;
-
         if (target.view === "chat" && target.convId) {
           if (target.convId === current.convId) {
             nextConvId = target.convId;
+          } else if (convResult?.ok && convResult.convData) {
+            nextConvId = target.convId;
+            nextMessages = convResult.convData.messages || [];
           } else {
-            try {
-              const convData = await apiClient.getConversation(target.convId);
-              if (navRequestSeqRef.current !== seq) return;
-              nextConvId = target.convId;
-              nextMessages = convData.messages || [];
-            } catch {
-              if (navRequestSeqRef.current !== seq) return;
-              nextConvId = null;
-              nextMessages = [];
-            }
+            nextConvId = null;
+            nextMessages = [];
           }
         }
 
-        const desiredContractId = target.view === "home" || target.view === "chat" ? target.contractId : null;
         let nextDetail: ContractDetailBundle | null | undefined = undefined;
         let resolvedContractId = current.contractId;
-
         if (desiredContractId) {
           if (current.contractId !== desiredContractId) {
-            try {
-              const detailData = await apiClient.getContractDetail(desiredContractId);
-              if (navRequestSeqRef.current !== seq) return;
-              nextDetail = detailData;
-              resolvedContractId = detailData.contract.id;
-            } catch {
-              if (navRequestSeqRef.current !== seq) return;
+            if (detailResult?.ok && detailResult.detailData) {
+              nextDetail = detailResult.detailData;
+              resolvedContractId = detailResult.detailData.contract.id;
+            } else {
               nextDetail = null;
               resolvedContractId = null;
             }
@@ -339,14 +379,22 @@ export function EchoWorkbench() {
 
   useEffect(() => {
     if (!resizing) return;
+    let rafId: number | null = null;
+    let pendingX = 0;
     const onMove = (e: MouseEvent) => {
-      const nextW = window.innerWidth - e.clientX;
-      setCanvasWidth(Math.min(Math.max(380, nextW), Math.max(420, window.innerWidth - 360)));
+      pendingX = e.clientX;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const nextW = window.innerWidth - pendingX;
+        setCanvasWidth(Math.min(Math.max(380, nextW), Math.max(420, window.innerWidth - 360)));
+      });
     };
     const onUp = () => setResizing(false);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -355,6 +403,28 @@ export function EchoWorkbench() {
   const pendingHighInActive = useMemo(
     () => (activeDetail?.findings || []).filter((f) => f.riskLevel === "high" && f.status === "pending").length,
     [activeDetail]
+  );
+  const { acceptedInActive, ignoredInActive } = useMemo(() => {
+    let accepted = 0;
+    let ignored = 0;
+    for (const f of activeDetail?.findings || []) {
+      if (f.status === "accepted") accepted++;
+      else if (f.status === "ignored") ignored++;
+    }
+    return { acceptedInActive: accepted, ignoredInActive: ignored };
+  }, [activeDetail]);
+  const unsubmittedContractsCount = useMemo(
+    () => contracts.filter((c) => !c.submitted).length,
+    [contracts]
+  );
+  const submittedSourceIds = useMemo(
+    () =>
+      new Set(
+        qaEntries
+          .filter((q) => q.sourceType === "saved_turn" && q.sourceId && q.status !== "rejected")
+          .map((q) => q.sourceId as string)
+      ),
+    [qaEntries]
   );
   const savedAnswerSet = useMemo(() => new Set(savedTurns.map((s) => s.answer)), [savedTurns]);
 
@@ -366,6 +436,38 @@ export function EchoWorkbench() {
     }
 
     const seq = ++navRequestSeqRef.current;
+    const existing = conversations.find((c) => c.contractId === contractId);
+
+    if (existing) {
+      const [detailRes, convRes] = await Promise.all([
+        apiClient.getContractDetail(contractId).then(
+          (data) => ({ ok: true as const, data }),
+          () => ({ ok: false as const, data: null })
+        ),
+        apiClient.getConversation(existing.id).then(
+          (data) => ({ ok: true as const, data }),
+          () => ({ ok: false as const, data: null })
+        ),
+      ]);
+      if (navRequestSeqRef.current !== seq) return;
+      const detailData = detailRes.ok ? detailRes.data : null;
+      if (!detailRes.ok) showToast("加载合同详情失败");
+
+      if (convRes.ok && convRes.data) {
+        setActiveDetail(detailData);
+        navSnapshotRef.current = { view: "chat", convId: existing.id, contractId: detailData?.contract.id ?? null };
+        if (!detailData) setCanvasExpanded(false);
+        setConflict(null);
+        setActiveConvId(existing.id);
+        setMessages(convRes.data.messages || []);
+        setView("chat");
+      } else if (detailData) {
+        setActiveDetail(detailData);
+        setConflict(null);
+      }
+      return;
+    }
+
     let detailData: ContractDetailBundle | null = null;
     try {
       detailData = await apiClient.getContractDetail(contractId);
@@ -375,27 +477,6 @@ export function EchoWorkbench() {
       showToast("加载合同详情失败");
     }
 
-    const existing = conversations.find((c) => c.contractId === contractId);
-    if (existing) {
-      try {
-        const convData = await apiClient.getConversation(existing.id);
-        if (navRequestSeqRef.current !== seq) return;
-        setActiveDetail(detailData);
-        if (!detailData) setCanvasExpanded(false);
-        setConflict(null);
-        setActiveConvId(existing.id);
-        setMessages(convData.messages || []);
-        setView("chat");
-      } catch {
-        if (navRequestSeqRef.current !== seq) return;
-        if (detailData) {
-          setActiveDetail(detailData);
-          setConflict(null);
-        }
-      }
-      return;
-    }
-
     const c = contracts.find((item) => item.id === contractId);
     try {
       const created = await apiClient.createConversation({
@@ -403,9 +484,9 @@ export function EchoWorkbench() {
         contractId,
       });
       if (navRequestSeqRef.current !== seq) return;
-      await fetchBootstrap();
-      if (navRequestSeqRef.current !== seq) return;
+      setConversations((prev) => [created.conversation, ...prev.filter((item) => item.id !== created.conversation.id)]);
       setActiveDetail(detailData);
+      navSnapshotRef.current = { view: "chat", convId: created.conversation.id, contractId: detailData?.contract.id ?? null };
       if (!detailData) setCanvasExpanded(false);
       setConflict(null);
       setActiveConvId(created.conversation.id);
@@ -429,26 +510,40 @@ export function EchoWorkbench() {
     setActiveSkillLabel(null);
 
     try {
+      const sendNavSeq = navRequestSeqRef.current;
+      const targetContractId = activeDetail?.contract.id ?? null;
+      const targetBaseVersionId = activeDetail?.version.id;
       let convId = activeConvId;
       if (!convId) {
         const created = await apiClient.createConversation({
           title: content.slice(0, 26),
-          contractId: activeDetail?.contract.id ?? null,
+          contractId: targetContractId,
         });
         convId = created.conversation.id;
-        setActiveConvId(convId);
-        if (!fromFloating) setView("chat");
+        setConversations((prev) => [created.conversation, ...prev.filter((item) => item.id !== created.conversation.id)]);
+        if (navRequestSeqRef.current === sendNavSeq) {
+          setActiveConvId(convId);
+          navSnapshotRef.current = { ...navSnapshotRef.current, convId };
+          if (!fromFloating) {
+            setView("chat");
+            navSnapshotRef.current = { ...navSnapshotRef.current, view: "chat" };
+          }
+        }
       }
+      const targetConvId = convId;
+      setStreamingConvId(targetConvId);
 
       const { donePayload, abortedByError } = await apiClient.streamConversationMessage(
-        convId,
-        { content, baseVersionId: activeDetail?.version.id },
+        targetConvId,
+        { content, baseVersionId: targetBaseVersionId },
         {
           onSkillStart: (label) => setActiveSkillLabel(`正在调用技能：${label}…`),
           onSkillDone: (label, summary) => setActiveSkillLabel(`${label} · ${summary}`),
           onDelta: (text) => setStreamingText((prev) => prev + text),
           onErrorEvent: (ev) => {
-            if (ev.status === 409 && ev.latestVersion) {
+            const stillSameContract =
+              !targetContractId || navSnapshotRef.current.contractId === targetContractId;
+            if (ev.status === 409 && ev.latestVersion && stillSameContract) {
               setConflict({
                 message: ev.error || "条款存在并发修订冲突",
                 conflictingClauseUids: ev.conflictingClauseUids || [],
@@ -465,32 +560,57 @@ export function EchoWorkbench() {
 
       if (abortedByError) return;
 
-      try {
-        const convData = await apiClient.getConversation(convId);
-        setMessages(convData.messages || []);
-      } catch {
-        // ignore refresh error
+      const stillViewingConv = navSnapshotRef.current.convId === targetConvId;
+      const stillViewingContract =
+        Boolean(targetContractId) && navSnapshotRef.current.contractId === targetContractId;
+
+      if (stillViewingConv) {
+        if (donePayload?.userMessage && donePayload?.message) {
+          setMessages((prev) => mergeMessagesById(prev, [donePayload.userMessage!, donePayload.message!]));
+        } else {
+          try {
+            const convData = await apiClient.getConversation(targetConvId);
+            if (navSnapshotRef.current.convId === targetConvId) {
+              setMessages(convData.messages || []);
+            }
+          } catch {
+            // ignore refresh error
+          }
+        }
       }
 
-      if (fromFloating && donePayload?.message?.content) {
+      if (donePayload?.conversation) {
+        const updatedConv = donePayload.conversation;
+        setConversations((prev) => [updatedConv, ...prev.filter((item) => item.id !== updatedConv.id)]);
+      }
+
+      if (fromFloating && stillViewingContract && donePayload?.message?.content) {
         setFloatingReply(donePayload.message.content);
       }
 
-      if (activeDetail && (donePayload?.version || donePayload?.contract || donePayload?.review)) {
-        await loadContractDetail(activeDetail.contract.id);
-        const focusUid = donePayload.version?.focusClauseUid;
-        if (focusUid) setLastPulsedUid(focusUid);
-        if (donePayload.review || donePayload.invokedSkills?.includes("run_playbook_review")) {
-          showToast("EchoAI 已完成合同风险分析，请在对话卡片中查看与一键修改");
-        } else if (donePayload.version?.versionLabel) {
-          showToast(`EchoAI 已生成新版本 ${donePayload.version.versionLabel}`);
+      const contractMutated = Boolean(targetContractId && (donePayload?.version || donePayload?.contract || donePayload?.review));
+      if (contractMutated && targetContractId) {
+        const detailTask = stillViewingContract
+          ? loadContractDetail(targetContractId, undefined, targetContractId)
+          : Promise.resolve();
+        await Promise.all([detailTask, fetchBootstrap()]);
+        if (navSnapshotRef.current.contractId === targetContractId) {
+          const focusUid = donePayload?.version?.focusClauseUid;
+          if (focusUid) setLastPulsedUid(focusUid);
+          if (donePayload?.review || donePayload?.invokedSkills?.includes("run_playbook_review")) {
+            showToast("EchoAI 已完成合同风险分析，请在对话卡片中查看与一键修改");
+          } else if (donePayload?.version?.versionLabel) {
+            showToast(`EchoAI 已生成新版本 ${donePayload.version.versionLabel}`);
+          }
         }
+      } else if (!donePayload?.conversation) {
+        await fetchBootstrap();
       }
-      await fetchBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "发送失败");
     } finally {
       setBusyAi(false);
+      setStreamingConvId(null);
       setStreamingText("");
       setActiveSkillLabel(null);
     }
@@ -526,8 +646,7 @@ export function EchoWorkbench() {
         applySuggestion,
         baseVersionId: activeDetail.version.id,
       });
-      await loadContractDetail(activeDetail.contract.id);
-      await fetchBootstrap();
+      await Promise.all([loadContractDetail(activeDetail.contract.id), fetchBootstrap()]);
       showToast(status === "accepted" ? "已采纳建议并生成新版本" : "已忽略该风险并记录审计");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "处置风险项失败");
@@ -576,8 +695,7 @@ export function EchoWorkbench() {
     if (!activeDetail) return false;
     try {
       const data = await apiClient.reviseContract(activeDetail.contract.id, { baseVersionId, changes });
-      await loadContractDetail(activeDetail.contract.id);
-      await fetchBootstrap();
+      await Promise.all([loadContractDetail(activeDetail.contract.id), fetchBootstrap()]);
       if (changes[0]?.clauseUid) setLastPulsedUid(changes[0].clauseUid);
       showToast(`手动修订已保存为 ${data.version?.versionLabel || "新版本"}`);
       return true;
@@ -723,6 +841,72 @@ export function EchoWorkbench() {
     }
   };
 
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+  const activeDetailRef = useRef(activeDetail);
+  activeDetailRef.current = activeDetail;
+  const handleSaveManualEditsRef = useRef(handleSaveManualEdits);
+  handleSaveManualEditsRef.current = handleSaveManualEdits;
+  const handleInsertClauseRef = useRef(handleInsertClause);
+  handleInsertClauseRef.current = handleInsertClause;
+  const handleExportRef = useRef(handleExport);
+  handleExportRef.current = handleExport;
+  const handleResolveConflictRef = useRef(handleResolveConflict);
+  handleResolveConflictRef.current = handleResolveConflict;
+  const handleRequestCloseCanvasRef = useRef(handleRequestCloseCanvas);
+  handleRequestCloseCanvasRef.current = handleRequestCloseCanvas;
+
+  const onToggleSidebarCollapse = useCallback(() => setSidebarCollapsed((v) => !v), []);
+  const onSidebarSelectView = useCallback((v: MainView) => {
+    navRequestSeqRef.current += 1;
+    setView(v);
+    if (v !== "home" && v !== "chat") setCanvasExpanded(false);
+  }, []);
+  const onSidebarNewChat = useCallback(() => {
+    navRequestSeqRef.current += 1;
+    setView("home");
+    setActiveConvId(null);
+    setMessages([]);
+    setCanvasExpanded(false);
+  }, []);
+  const onOpenSearchModal = useCallback(() => setSearchOpen(true), []);
+  const onOpenSettingsModal = useCallback(() => setSettingsOpen(true), []);
+  const onSidebarSelectConversation = useCallback((conv: ConversationRecord) => {
+    void loadConversation(conv.id);
+  }, [loadConversation]);
+
+  const onCanvasSelectionAi = useCallback((prompt: string) => sendMessageRef.current(prompt), []);
+  const onCanvasToggleExpand = useCallback(() => setCanvasExpanded((v) => !v), []);
+  const onCanvasRequestClose = useCallback(() => handleRequestCloseCanvasRef.current(), []);
+  const onCanvasRequestFinalize = useCallback(() => {
+    setCloseAfterGate(false);
+    setCloseGateOpen(true);
+  }, []);
+  const onCanvasSelectVersion = useCallback((vid: string) => {
+    const cid = activeDetailRef.current?.contract.id;
+    if (cid) void loadContractDetail(cid, vid);
+  }, [loadContractDetail]);
+  const onCanvasSaveManualEdits = useCallback(
+    (changes: ConflictState["pendingChanges"], baseVersionId: string) =>
+      handleSaveManualEditsRef.current(changes, baseVersionId),
+    []
+  );
+  const onCanvasInsertClause = useCallback(
+    (title: string, body: string) => handleInsertClauseRef.current(title, body),
+    []
+  );
+  const onCanvasExport = useCallback((format: ExportFormat) => handleExportRef.current(format), []);
+  const onCanvasSendFloatingAi = useCallback((t: string) => sendMessageRef.current(t, true), []);
+  const onCanvasClearFloatingReply = useCallback(() => setFloatingReply(null), []);
+  const onCanvasRestoreToSplit = useCallback(() => {
+    setCanvasExpanded(false);
+    setView("chat");
+  }, []);
+  const onCanvasResolveConflict = useCallback(
+    (mode: "reload" | "force_overwrite") => handleResolveConflictRef.current(mode),
+    []
+  );
+
   if (loading) {
     return (
       <div className="h-dvh flex items-center justify-center bg-white text-[#4e565f] text-[14px]">
@@ -739,27 +923,17 @@ export function EchoWorkbench() {
     >
       <Sidebar
         collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        onToggleCollapse={onToggleSidebarCollapse}
         view={view}
-        onSelectView={(v) => {
-          navRequestSeqRef.current += 1;
-          setView(v);
-          if (v !== "home" && v !== "chat") setCanvasExpanded(false);
-        }}
-        onNewChat={() => {
-          navRequestSeqRef.current += 1;
-          setView("home");
-          setActiveConvId(null);
-          setMessages([]);
-          setCanvasExpanded(false);
-        }}
-        onOpenSearch={() => setSearchOpen(true)}
+        onSelectView={onSidebarSelectView}
+        onNewChat={onSidebarNewChat}
+        onOpenSearch={onOpenSearchModal}
         conversations={conversations}
         activeConvId={activeConvId}
-        onSelectConversation={(conv) => void loadConversation(conv.id)}
+        onSelectConversation={onSidebarSelectConversation}
         preferences={preferences}
-        onOpenSettings={() => setSettingsOpen(true)}
-        pendingHighCount={contracts.filter((c) => !c.submitted).length}
+        onOpenSettings={onOpenSettingsModal}
+        pendingHighCount={unsubmittedContractsCount}
         engineMode={engineMode}
       />
 
@@ -789,13 +963,7 @@ export function EchoWorkbench() {
           {view === "saved" && (
             <SavedTurnsView
               savedTurns={savedTurns}
-              submittedSourceIds={
-                new Set(
-                  qaEntries
-                    .filter((q) => q.sourceType === "saved_turn" && q.sourceId && q.status !== "rejected")
-                    .map((q) => q.sourceId as string)
-                )
-              }
+              submittedSourceIds={submittedSourceIds}
               onRecommendToKb={async (turn) => {
                 try {
                   await apiClient.createKbQa({
@@ -860,8 +1028,8 @@ export function EchoWorkbench() {
               composerText={composerText}
               onComposerTextChange={setComposerText}
               busyAi={busyAi}
-              streamingText={streamingText}
-              activeSkillLabel={activeSkillLabel}
+              streamingText={streamingConvId === activeConvId ? streamingText : ""}
+              activeSkillLabel={streamingConvId === activeConvId ? activeSkillLabel : null}
               savedAnswerSet={savedAnswerSet}
               actorName={preferences.name}
               liveDiffPreview={liveDiffPreview}
@@ -900,31 +1068,25 @@ export function EchoWorkbench() {
         >
           <div className="echo-canvas-inner">
             <ContractCanvas
-              key={`${activeDetail.contract.id}:${activeDetail.version.id}:${activeDetail.contract.currentVersionId}:${activeDetail.contract.submitted}:${canvasVisible}`}
-              onSelectionAiAction={(prompt) => sendMessage(prompt)}
+              key={`${activeDetail.contract.id}:${activeDetail.version.id}:${activeDetail.contract.currentVersionId}:${activeDetail.contract.submitted}`}
+              onSelectionAiAction={onCanvasSelectionAi}
               detail={activeDetail}
               expanded={canvasExpanded}
-              onToggleExpand={() => setCanvasExpanded((v) => !v)}
-              onRequestClose={handleRequestCloseCanvas}
-              onRequestFinalize={() => {
-                setCloseAfterGate(false);
-                setCloseGateOpen(true);
-              }}
-              onSelectVersion={(vid) => void loadContractDetail(activeDetail.contract.id, vid)}
-              onSaveManualEdits={handleSaveManualEdits}
-              onInsertClause={handleInsertClause}
-              onExport={handleExport}
-              onSendFloatingAi={(t) => sendMessage(t, true)}
+              onToggleExpand={onCanvasToggleExpand}
+              onRequestClose={onCanvasRequestClose}
+              onRequestFinalize={onCanvasRequestFinalize}
+              onSelectVersion={onCanvasSelectVersion}
+              onSaveManualEdits={onCanvasSaveManualEdits}
+              onInsertClause={onCanvasInsertClause}
+              onExport={onCanvasExport}
+              onSendFloatingAi={onCanvasSendFloatingAi}
               floatingReply={floatingReply}
-              onClearFloatingReply={() => setFloatingReply(null)}
-              onRestoreToSplit={() => {
-                setCanvasExpanded(false);
-                setView("chat");
-              }}
+              onClearFloatingReply={onCanvasClearFloatingReply}
+              onRestoreToSplit={onCanvasRestoreToSplit}
               busyAi={busyAi}
               preferences={preferences}
               conflict={conflict}
-              onResolveConflict={handleResolveConflict}
+              onResolveConflict={onCanvasResolveConflict}
               lastPulsedClauseUid={lastPulsedUid}
               liveDiffPreview={liveDiffPreview}
             />
@@ -945,8 +1107,8 @@ export function EchoWorkbench() {
         contract={activeDetail?.contract || null}
         pendingHighCount={pendingHighInActive}
         totalFindingsCount={(activeDetail?.findings || []).length}
-        acceptedCount={(activeDetail?.findings || []).filter((f) => f.status === "accepted").length}
-        ignoredCount={(activeDetail?.findings || []).filter((f) => f.status === "ignored").length}
+        acceptedCount={acceptedInActive}
+        ignoredCount={ignoredInActive}
         actorName={preferences.name}
         onAction={handleFinalizeAction}
         onRunPlaybookReview={async () => {

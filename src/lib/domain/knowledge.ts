@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { category, HttpError, nonempty, stance } from "@/lib/http";
 import { indexDocument, indexQaEntry, removeQaIndex } from "@/lib/ai/indexing";
@@ -39,16 +40,27 @@ export const qaPatchInput = z.object({
   status: z.enum(["pending", "approved", "rejected"]).optional(),
 });
 
+const UPSERT_DOCUMENT_SQL = `INSERT INTO kb_documents VALUES (?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, data = excluded.data`;
+const UPSERT_QA_SQL = `INSERT INTO kb_qa_entries VALUES (?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, status = excluded.status, data = excluded.data`;
+
 export function libraryName(id: string): string {
-  const library = getDb().prepare("SELECT name FROM kb_libraries WHERE id = ?").get(id);
+  const library = prepareCached(getDb(), "SELECT name FROM kb_libraries WHERE id = ?").get(id);
   if (!library) throw new HttpError(422, "知识库不存在");
   return String(library.name);
 }
 
 export function listKnowledge() {
   const documents = rows<KbDocumentRecord>("SELECT data FROM kb_documents ORDER BY rowid");
-  const kbs = getDb().prepare("SELECT id, name FROM kb_libraries ORDER BY rowid").all().map(library => ({
-    ...library, documents: documents.filter(document => document.kbId === library.id),
+  const docsByKb = new Map<string, KbDocumentRecord[]>();
+  for (const doc of documents) {
+    const bucket = docsByKb.get(doc.kbId);
+    if (bucket) bucket.push(doc);
+    else docsByKb.set(doc.kbId, [doc]);
+  }
+  const kbs = prepareCached(getDb(), "SELECT id, name FROM kb_libraries ORDER BY rowid").all().map(library => ({
+    ...library, documents: docsByKb.get(String(library.id)) ?? [],
   }));
   return { kbs, documents };
 }
@@ -67,9 +79,7 @@ export function ruleById(id: string): PlaybookRuleRecord {
 
 export function writeDocument(document: KbDocumentRecord): void {
   const db = getDb();
-  db.prepare(`INSERT INTO kb_documents VALUES (?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, data = excluded.data`)
-    .run(document.id, document.kbId, encode(document));
+  prepareCached(db, UPSERT_DOCUMENT_SQL).run(document.id, document.kbId, encode(document));
   indexDocument(db, document);
 }
 
@@ -85,14 +95,12 @@ export function qaEntryById(id: string): KbQaEntryRecord {
 
 export function writeQaEntry(entry: KbQaEntryRecord): void {
   const db = getDb();
-  db.prepare(`INSERT INTO kb_qa_entries VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET kb_id = excluded.kb_id, status = excluded.status, data = excluded.data`)
-    .run(entry.id, entry.kbId, entry.status, encode(entry));
+  prepareCached(db, UPSERT_QA_SQL).run(entry.id, entry.kbId, entry.status, encode(entry));
   indexQaEntry(db, entry);
 }
 
 export function deleteQaEntry(id: string): void {
   const db = getDb();
   removeQaIndex(db, id);
-  db.prepare("DELETE FROM kb_qa_entries WHERE id = ?").run(id);
+  prepareCached(db, "DELETE FROM kb_qa_entries WHERE id = ?").run(id);
 }

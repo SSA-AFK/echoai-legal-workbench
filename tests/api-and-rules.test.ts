@@ -795,3 +795,137 @@ test("rich manual edit exports clean DOCX and AI replacement drops prior formatt
   assert.match(updated.clauses[12].body, /挂号信/);
   assert.equal(updated.clauses[12].richHtml, undefined);
 });
+
+test("domain-scoped caches stay coherent across writes and engineMode switches", async t => {
+  const { GET: getBootstrap } = await import("../src/app/api/bootstrap/route");
+  const kb = await import("../src/app/api/kb/route");
+  const prefs = await import("../src/app/api/preferences/route");
+  const { searchKnowledge } = await import("../src/lib/ai/retrieval");
+
+  // Warm bootstrap and retrieval caches
+  const b1 = await (await getBootstrap()).json();
+  assert.equal(b1.engineMode, "offline_demo");
+  assert.equal(b1.preferences.name, "Olivia");
+  assert.equal(searchKnowledge("星云锚点词", 3).some(c => c.excerpt.includes("星云锚点词")), false);
+
+  // Toggle DEEPSEEK_API_KEY without touching SQLite
+  process.env.DEEPSEEK_API_KEY = "sk-cache-check";
+  t.after(() => { delete process.env.DEEPSEEK_API_KEY; });
+  const b2 = await (await getBootstrap()).json();
+  assert.equal(b2.engineMode, "live_llm");
+
+  // Mutate KB document -> retrieval & bootstrap must reflect immediately
+  const admin = { "x-echoai-admin-mode": "true" };
+  const added = await kb.POST(request("POST", {
+    kbId: "kb4", title: "缓存一致性测试", content: "第一条 星云锚点词用于验证检索缓存即时失效。",
+  }, undefined, admin));
+  assert.equal(added.status, 201);
+  assert.equal(searchKnowledge("星云锚点词", 3).some(c => c.excerpt.includes("星云锚点词")), true);
+
+  // Mutate preferences -> bootstrap must reflect immediately
+  const patched = await prefs.PATCH(request("PATCH", { name: "林清" }));
+  assert.equal(patched.status, 200);
+  const b3 = await (await getBootstrap()).json();
+  assert.equal(b3.preferences.name, "林清");
+});
+
+test("diffText and locateExcerpt fast paths preserve exact boundaries and edge cases", async () => {
+  const { diffText, diffClauses } = await import("../src/lib/documents/diff");
+  const { locateExcerpt } = await import("../src/lib/ai/llm");
+
+  assert.deepEqual(diffText("", ""), []);
+  assert.deepEqual(diffText("相同文本", "相同文本"), [{ type: "equal", value: "相同文本" }]);
+  assert.deepEqual(diffText("首行不变\n乙方提供基础服务。\n尾行不变", "首行不变\n乙方提供高级服务。\n尾行不变"), [
+    { type: "equal", value: "首行不变\n乙方提供" },
+    { type: "removed", value: "基础" },
+    { type: "added", value: "高级" },
+    { type: "equal", value: "服务。\n尾行不变" },
+  ]);
+  const clauses = [{ clauseUid: "c1", clauseNumber: "1", title: "第一条", body: "原文内容", orderIndex: 0 }];
+  const noPrev = diffClauses(undefined, clauses);
+  assert.equal(noPrev[0].hasChanges, false);
+  assert.deepEqual(noPrev[0].tokens, [{ type: "equal", value: "原文内容" }]);
+
+  // Full body with surrounding whitespace
+  assert.deepEqual(locateExcerpt("  合同正文  ", "  合同正文  "), { start: 2, end: 6 });
+  // Ambiguous prefix where spaced match occurs BEFORE exact match
+  assert.deepEqual(locateExcerpt("a  b ... ab", "ab"), { start: 0, end: 4 });
+  // Exact match with zero preceding whitespace
+  assert.deepEqual(locateExcerpt("甲方支付人民币十万元整", "人民币十万元"), { start: 4, end: 10 });
+
+  // Property check: every diff must losslessly reconstruct both before and after
+  const pairs: Array<[string, string]> = [
+    ["a\nb", "a\n\nb"],
+    ["a\nb", "a\nx\nb"],
+    ["a\n\nb", "a\nb"],
+    ["a", "b a a"],
+    ["\n第一条\n", "第一条\n\n第二条"],
+  ];
+  for (const [before, after] of pairs) {
+    const tokens = diffText(before, after);
+    assert.equal(tokens.filter(t => t.type !== "added").map(t => t.value).join(""), before);
+    assert.equal(tokens.filter(t => t.type !== "removed").map(t => t.value).join(""), after);
+    if (before !== after) assert.ok(tokens.some(t => t.type !== "equal"));
+  }
+});
+
+test("cached domain objects are immutable, rollback-safe, FTS-coherent, and exact on BM25 parity", async () => {
+  const { getDb, transaction } = await import("../src/lib/db/client");
+  const { preferences } = await import("../src/lib/db/store");
+  const { applyChanges, contractDetail, listContractSummaries, versionsFor } = await import("../src/lib/domain/contracts");
+  const { hitTestKnowledge, matchPlaybookRules } = await import("../src/lib/ai/retrieval");
+  const { GET: getContractRoute } = await import("../src/app/api/contracts/[id]/route");
+  const db = getDb();
+
+  // 1. P1-01: Cached objects are frozen so callers cannot corrupt optimistic lock state
+  const targetId = listContractSummaries().find(c => !c.submitted)!.id;
+  const initialVersion = contractDetail(targetId).version;
+  const firstClause = initialVersion.clauses[0];
+  transaction(db, () => applyChanges(targetId, initialVersion.id, [{ clauseUid: firstClause.clauseUid, body: "首次修改" }], "manual_edit", "first"));
+  assert.throws(() => { (versionsFor(targetId)[0].clauses[0] as { body: string }).body = firstClause.body; }, TypeError);
+  assert.throws(() => { (listContractSummaries()[0] as { title: string }).title = "polluted"; }, TypeError);
+  const rules = matchPlaybookRules("SLA", { category: "saas", stance: "甲方" }, "playbook_review");
+  assert.throws(() => { rules[0].triggerKeywords.push("polluted"); }, TypeError);
+  assert.throws(() => transaction(db, () => applyChanges(targetId, initialVersion.id, [{ clauseUid: firstClause.clauseUid, body: "二次冲突" }], "manual_edit", "second")));
+
+  // 2. P2-01: Uncommitted reads inside a rolled-back transaction must not poison cache
+  db.exec("BEGIN; UPDATE user_preferences SET data = json_set(data, '$.name', 'UNCOMMITTED')");
+  assert.equal(preferences().name, "UNCOMMITTED");
+  db.exec("ROLLBACK");
+  assert.equal(preferences().name, "Olivia");
+
+  // 3. P2-02: Same-ID UPDATE and INSERT OR REPLACE on contract_versions invalidate parsed version cache
+  const latest = contractDetail(targetId).version;
+  const updatedJson = JSON.stringify({ ...latest, summary: "SQL_DIRECT_UPDATE" });
+  db.prepare("UPDATE contract_versions SET data = ? WHERE id = ?").run(updatedJson, latest.id);
+  assert.equal(contractDetail(targetId).version.summary, "SQL_DIRECT_UPDATE");
+  const verRow = db.prepare("SELECT * FROM contract_versions WHERE id = ?").get(latest.id) as Record<string, unknown>;
+  verRow.data = JSON.stringify({ ...latest, summary: "SQL_INSERT_OR_REPLACE" });
+  db.exec("BEGIN; PRAGMA defer_foreign_keys = ON;");
+  db.prepare("INSERT OR REPLACE INTO contract_versions VALUES (?, ?, ?, ?, ?, ?)").run(
+    verRow.id as string, verRow.contract_id as string, verRow.parent_version_id as string | null,
+    verRow.version_number as number, verRow.clauses_json as string, verRow.data as string
+  );
+  db.exec("COMMIT;");
+  assert.equal(contractDetail(targetId).version.summary, "SQL_INSERT_OR_REPLACE");
+
+  // 4. P3-01: Empty versionId query param does not collide with omitted versionId in cache key
+  const status1 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId="), context("cr1"))).status;
+  const status2 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1"), context("cr1"))).status;
+  const status3 = (await getContractRoute(new Request("http://localhost/api/contracts/cr1?versionId="), context("cr1"))).status;
+  assert.deepEqual([status1, status2, status3], [404, 200, 404]);
+
+  // 5. P2-03: In-memory BM25 matches SQLite FTS5 ranking and invalidates on raw/mixed FTS deletes
+  const docId = String((db.prepare("SELECT id FROM kb_documents LIMIT 1").get() as { id: string }).id);
+  db.exec("DELETE FROM kb_chunks_fts; DELETE FROM kb_qa_fts; DELETE FROM kb_chunks");
+  for (const [k, s] of Object.entries({ a: "one one one one", b: "two other other", c: "one", d: "other", e: "other" })) {
+    db.prepare("INSERT INTO kb_chunks VALUES (?, ?, ?)").run(k, docId, s);
+    db.prepare("INSERT INTO kb_chunks_fts VALUES (?, ?, ?)").run(k, "", s);
+  }
+  const memRank = hitTestKnowledge("one two", { rerank: false }).chunks.map(c => c.id);
+  const ftsRank = (db.prepare("SELECT chunk_id FROM kb_chunks_fts WHERE kb_chunks_fts MATCH 'one OR two' ORDER BY bm25(kb_chunks_fts, 0, 4, 1), chunk_id").all() as Array<{ chunk_id: string }>).map(r => r.chunk_id);
+  assert.deepEqual(memRank, ftsRank);
+  // Mixed write: raw FTS delete + unrelated preferences update in same step
+  db.exec("DELETE FROM kb_chunks_fts; UPDATE user_preferences SET data = json_set(data, '$.name', 'MixedWrite')");
+  assert.deepEqual(hitTestKnowledge("one two", { rerank: false }).chunks, []);
+});

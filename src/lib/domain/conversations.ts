@@ -1,7 +1,15 @@
+import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { HttpError } from "@/lib/http";
 import { encode, rows } from "@/lib/db/store";
 import type { ConversationRecord, MessageRecord } from "@/lib/types";
+
+const RECENT_MESSAGES_SQL = `
+  SELECT data FROM (
+    SELECT data, rowid FROM messages WHERE conversation_id = ? ORDER BY rowid DESC LIMIT ?
+  ) ORDER BY rowid ASC
+`;
+const INSERT_MESSAGE_SQL = "INSERT INTO messages VALUES (?, ?, ?)";
 
 export function listConversations(): ConversationRecord[] {
   return rows("SELECT data FROM conversations ORDER BY json_extract(data, '$.updatedAt') DESC, rowid");
@@ -17,6 +25,10 @@ export function messagesFor(conversationId: string): MessageRecord[] {
   return rows("SELECT data FROM messages WHERE conversation_id = ? ORDER BY rowid", conversationId);
 }
 
+export function recentMessagesFor(conversationId: string, limit: number): MessageRecord[] {
+  return rows(RECENT_MESSAGES_SQL, conversationId, limit);
+}
+
 export function insertMessage(message: MessageRecord): void {
-  getDb().prepare("INSERT INTO messages VALUES (?, ?, ?)").run(message.id, message.conversationId, encode(message));
+  prepareCached(getDb(), INSERT_MESSAGE_SQL).run(message.id, message.conversationId, encode(message));
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { memo, useMemo } from "react";
 import {
   Bookmark,
   BookOpen,
@@ -30,7 +30,9 @@ interface SidebarProps {
   engineMode: "live_llm" | "offline_demo";
 }
 
-export function Sidebar({
+const SIDEBAR_GROUPS: Array<"今天" | "昨天" | "前 7 天"> = ["今天", "昨天", "前 7 天"];
+
+export const Sidebar = memo(function Sidebar({
   collapsed,
   onToggleCollapse,
   view,
@@ -45,8 +47,18 @@ export function Sidebar({
   pendingHighCount,
   engineMode,
 }: SidebarProps) {
-  const groups: Array<"今天" | "昨天" | "前 7 天"> = ["今天", "昨天", "前 7 天"];
   const initial = (preferences.name || "O").slice(0, 1).toUpperCase();
+  const groupedConversations = useMemo(() => {
+    const byGroup: Record<"今天" | "昨天" | "前 7 天", ConversationRecord[]> = {
+      今天: [],
+      昨天: [],
+      "前 7 天": [],
+    };
+    for (const conv of conversations) {
+      byGroup[conv.groupLabel]?.push(conv);
+    }
+    return byGroup;
+  }, [conversations]);
 
   return (
     <aside
@@ -213,8 +225,8 @@ export function Sidebar({
 
       {/* Conversation History（对齐 ToB.html .side-list：纯文本块级省略，隐藏滚动条） */}
       <div className="echo-side-fade flex-1 overflow-y-auto overflow-x-hidden px-3 pb-2 no-scrollbar w-[223px]">
-        {groups.map((grp) => {
-          const items = conversations.filter((c) => c.groupLabel === grp);
+        {SIDEBAR_GROUPS.map((grp) => {
+          const items = groupedConversations[grp];
           if (!items.length) return null;
           return (
             <div key={grp} className="py-2">
@@ -291,4 +303,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

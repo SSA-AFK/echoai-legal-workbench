@@ -15,7 +15,17 @@ function alignment(attributes: string): string {
   return align ? ' style="text-align: ' + align[1].toLowerCase() + '"' : "";
 }
 
+const SANITIZE_CACHE_MAX = 256;
+const SANITIZE_CACHE_MAX_LEN = 20_000;
+const sanitizeCache = new Map<string, string>();
+
 export function sanitizeRichHtml(html: string): string {
+  if (!html) return "";
+  const cacheable = html.length <= SANITIZE_CACHE_MAX_LEN;
+  if (cacheable) {
+    const hit = sanitizeCache.get(html);
+    if (hit !== undefined) return hit;
+  }
   // Rebuild tags from constants only. A stray "<" must never join adjacent text into markup.
   const tokens = /[^<]+|<!--[\s\S]*?-->|<(\/?)([a-z][\w:-]*)(?=[\s/>])((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|</gi;
   const blocked: string[] = [];
@@ -43,7 +53,15 @@ export function sanitizeRichHtml(html: string): string {
     const style = !closing && (safe === "p" || safe === "li") ? alignment(attrs) : "";
     output.push("<" + closing + safe + style + ">");
   }
-  return meaningful ? output.join("") : "";
+  const result = meaningful ? output.join("") : "";
+  if (cacheable) {
+    if (sanitizeCache.size >= SANITIZE_CACHE_MAX) {
+      const oldest = sanitizeCache.keys().next().value;
+      if (oldest !== undefined) sanitizeCache.delete(oldest);
+    }
+    sanitizeCache.set(html, result);
+  }
+  return result;
 }
 
 export function buildSelectionAiPrompt(mode: "revise" | "check", params: {

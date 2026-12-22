@@ -11,8 +11,8 @@ export function GET(request: Request, context: RouteContext): Promise<Response> 
     const format = formats.parse(query.get("format") ?? preferences().exportFmt);
     const contract = contractById(id);
     const version = versionById(id, query.get("versionId") ?? contract.currentVersionId);
-    const parent = version.parentVersionId ? versionById(id, version.parentVersionId) : undefined;
-    const diffs = diffClauses(parent?.clauses, version.clauses);
+    const parent = format === "docx-redline" && version.parentVersionId ? versionById(id, version.parentVersionId) : undefined;
+    const diffs = format === "docx-redline" ? diffClauses(parent?.clauses, version.clauses) : [];
     const exported = await exportDocument(format, contract, version, diffs, findingsFor(version.id), auditFor(id));
     const actions = { "docx-redline": "export_docx_redline", "docx-clean": "export_docx_clean", "pdf-report": "export_pdf" };
     audit(id, actions[format], { versionId: version.id });

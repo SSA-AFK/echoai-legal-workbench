@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { prepareCached } from "@/lib/db/cache";
 import type {
   AuditEventRecord,
   ContractRecord,
@@ -8,8 +9,13 @@ import type {
 
 export const encode = JSON.stringify;
 
+const INSERT_CONTRACT_SQL = "INSERT INTO contracts VALUES (?, ?, ?, ?)";
+const INSERT_VERSION_SQL = "INSERT INTO contract_versions VALUES (?, ?, ?, ?, ?, ?)";
+const INSERT_FINDING_SQL = "INSERT INTO review_findings VALUES (?, ?, ?, ?, ?, ?, ?)";
+const INSERT_AUDIT_SQL = "INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?)";
+
 export function insertContract(db: DatabaseSync, value: ContractRecord): void {
-  db.prepare("INSERT INTO contracts VALUES (?, ?, ?, ?)").run(
+  prepareCached(db, INSERT_CONTRACT_SQL).run(
     value.id,
     value.currentVersionId,
     value.currentVersionId,
@@ -18,7 +24,7 @@ export function insertContract(db: DatabaseSync, value: ContractRecord): void {
 }
 
 export function insertVersion(db: DatabaseSync, value: ContractVersionRecord): void {
-  db.prepare("INSERT INTO contract_versions VALUES (?, ?, ?, ?, ?, ?)").run(
+  prepareCached(db, INSERT_VERSION_SQL).run(
     value.id,
     value.contractId,
     value.parentVersionId,
@@ -29,7 +35,7 @@ export function insertVersion(db: DatabaseSync, value: ContractVersionRecord): v
 }
 
 export function insertFinding(db: DatabaseSync, value: ReviewFindingRecord): void {
-  db.prepare("INSERT INTO review_findings VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+  prepareCached(db, INSERT_FINDING_SQL).run(
     value.id,
     value.contractId,
     value.versionId,
@@ -41,7 +47,7 @@ export function insertFinding(db: DatabaseSync, value: ReviewFindingRecord): voi
 }
 
 export function insertAudit(db: DatabaseSync, value: AuditEventRecord): void {
-  db.prepare("INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+  prepareCached(db, INSERT_AUDIT_SQL).run(
     value.id,
     value.contractId,
     value.kind,

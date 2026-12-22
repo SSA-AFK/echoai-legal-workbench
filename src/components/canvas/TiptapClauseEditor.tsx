@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -18,7 +18,7 @@ interface Props {
   initialRichHtml?: string;
   autoFocus: boolean;
   busyAi: boolean;
-  onChange: (draft: ClauseDraft) => void;
+  onChange: (clauseUid: string, draft: ClauseDraft) => void;
   onFocusEditor: (editor: Editor | null) => void;
   onSelectionAiAction: (prompt: string) => void;
 }
@@ -52,7 +52,7 @@ export function MarkButtons({ editor }: { editor: Editor | null }) {
   );
 }
 
-export function TiptapClauseEditor({
+export const TiptapClauseEditor = memo(function TiptapClauseEditor({
   initialBody, initialRichHtml, clauseUid, clauseNumber, clauseTitle,
   autoFocus, busyAi, onChange, onFocusEditor, onSelectionAiAction,
 }: Props) {
@@ -66,19 +66,27 @@ export function TiptapClauseEditor({
 
   function syncSelection({ editor }: { editor: Editor }) {
     if (!editor.isFocused || !container.current) return;
-    onFocusEditor(editor);
     const { from, to } = editor.state.selection;
+    if (from === to) {
+      setBubble(prev => (prev === null ? prev : null));
+      return;
+    }
     const selectedText = editor.state.doc.textBetween(from, to, "\n", "\n");
-    if (!selectedText.trim()) return setBubble(null);
+    if (!selectedText.trim()) {
+      setBubble(prev => (prev === null ? prev : null));
+      return;
+    }
     const start = editor.view.coordsAtPos(from);
     const end = editor.view.coordsAtPos(to);
     const box = container.current.getBoundingClientRect();
     const scale = box.width / container.current.offsetWidth || 1;
-    setBubble({
-      selectedText,
-      left: ((start.left + end.right) / 2 - box.left) / scale,
-      top: (start.top - box.top) / scale,
-    });
+    const left = ((start.left + end.right) / 2 - box.left) / scale;
+    const top = (start.top - box.top) / scale;
+    setBubble(prev =>
+      prev && prev.selectedText === selectedText && Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+        ? prev
+        : { selectedText, left, top }
+    );
   }
 
   const editor = useEditor({
@@ -91,21 +99,24 @@ export function TiptapClauseEditor({
       attributes: { role: "textbox", "aria-multiline": "true", "aria-label": clauseNumber + " " + clauseTitle },
     },
     onCreate: ({ editor }) => { initialHtml.current = editor.getHTML(); },
-    onTransaction: syncSelection,
-    onFocus: syncSelection,
+    onSelectionUpdate: syncSelection,
+    onFocus: ({ editor }) => {
+      onFocusEditor(editor);
+      syncSelection({ editor });
+    },
     onBlur: () => {
-      setBubble(null);
+      setBubble(prev => (prev === null ? prev : null));
       onFocusEditor(null);
     },
     onUpdate: ({ editor }) => {
       const html = editor.getHTML();
       // Undo can restore the original document with different HTML entity spelling.
       if (html === initialHtml.current) {
-        onChange({ body: originalBody, richHtml: content });
+        onChange(clauseUid, { body: originalBody, richHtml: content });
         return;
       }
       const { doc } = editor.state;
-      onChange({
+      onChange(clauseUid, {
         body: doc.textBetween(0, doc.content.size, "\n", "\n"),
         richHtml: sanitizeRichHtml(html),
       });
@@ -134,4 +145,4 @@ export function TiptapClauseEditor({
       )}
     </div>
   );
-}
+});

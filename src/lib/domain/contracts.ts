@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { sanitizeRichHtml } from "@/lib/documents/rich-text";
+import { cachedByDomain, deepFreeze, lruGet, lruSet, prepareCached } from "@/lib/db/cache";
 import { getDb, transaction } from "@/lib/db/client";
 import { diffClauses } from "@/lib/documents/diff";
 import { HttpError, category, nonempty, stance } from "@/lib/http";
 import { locateExcerpt } from "@/lib/ai/llm";
 import { libraries } from "@/lib/db/seed-knowledge";
 import { audit, encode, id, insertContract, insertFinding, insertVersion, now, preferences, rows } from "@/lib/db/store";
+import type { DatabaseSync } from "node:sqlite";
 import type { AuditEventRecord, ContractClause, ContractRecord, ContractVersionRecord, ReviewFindingRecord } from "@/lib/types";
 
 export const contractInput = z.object({
@@ -22,28 +24,119 @@ export const changesInput = z.array(z.object({
   .refine(changes => new Set(changes.map(change => change.clauseUid)).size === changes.length, "条款标识不得重复");
 export type ClauseChange = z.infer<typeof changesInput>[number];
 
+const MAX_PARSED_VERSIONS = 512;
+
+function getVersionCache(db: DatabaseSync): Map<string, ContractVersionRecord> | null {
+  if (db.isTransaction) return null;
+  return cachedByDomain<Map<string, ContractVersionRecord>>(db, "versions_mut", "parsed_versions", () => new Map());
+}
+
+function clausesEqual(a: ContractClause | undefined, b: ContractClause | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.clauseUid === b.clauseUid &&
+    a.clauseNumber === b.clauseNumber &&
+    a.title === b.title &&
+    a.body === b.body &&
+    a.orderIndex === b.orderIndex &&
+    (a.richHtml ?? "") === (b.richHtml ?? "");
+}
+
+const CONTRACT_BY_ID_SQL = "SELECT data FROM contracts WHERE id = ?";
+const VERSION_IDS_FOR_CONTRACT_SQL = "SELECT id FROM contract_versions WHERE contract_id = ? ORDER BY version_number DESC";
+const VERSION_BY_ID_SQL = "SELECT data FROM contract_versions WHERE contract_id = ? AND id = ?";
+const MAX_VERSION_NUMBER_SQL = "SELECT MAX(version_number) AS max_num FROM contract_versions WHERE contract_id = ?";
+const FINDINGS_FOR_VERSION_SQL = "SELECT data FROM review_findings WHERE version_id = ? ORDER BY rowid";
+const AUDIT_FOR_CONTRACT_SQL = "SELECT data FROM audit_events WHERE contract_id = ? ORDER BY rowid DESC";
+
 export function contractById(contractId: string): ContractRecord {
-  const contract = rows<ContractRecord>("SELECT data FROM contracts WHERE id = ?", contractId)[0];
-  if (!contract) throw new HttpError(404, "合同不存在");
-  return contract;
+  const row = prepareCached(getDb(), CONTRACT_BY_ID_SQL).get(contractId) as { data: string } | undefined;
+  if (!row) throw new HttpError(404, "合同不存在");
+  return JSON.parse(String(row.data)) as ContractRecord;
 }
 
 export function versionsFor(contractId: string): ContractVersionRecord[] {
-  return rows("SELECT data FROM contract_versions WHERE contract_id = ? ORDER BY version_number DESC", contractId);
+  const db = getDb();
+  const cache = getVersionCache(db);
+  if (!cache) {
+    return rows<ContractVersionRecord>(
+      "SELECT data FROM contract_versions WHERE contract_id = ? ORDER BY version_number DESC",
+      contractId
+    );
+  }
+  const idRows = prepareCached(db, VERSION_IDS_FOR_CONTRACT_SQL).all(contractId) as Array<{ id: string }>;
+  if (idRows.length === 0) return [];
+
+  const result: Array<ContractVersionRecord | undefined> = new Array(idRows.length);
+  const missingIds: string[] = [];
+  const missingIndices: number[] = [];
+
+  for (let i = 0; i < idRows.length; i++) {
+    const vid = String(idRows[i].id);
+    const hit = lruGet(cache, vid);
+    if (hit && hit.contractId === contractId) {
+      result[i] = hit;
+    } else {
+      missingIds.push(vid);
+      missingIndices.push(i);
+    }
+  }
+
+  if (missingIds.length > 0) {
+    const fetchedById = new Map<string, ContractVersionRecord>();
+    if (missingIds.length === 1) {
+      const row = prepareCached(db, VERSION_BY_ID_SQL).get(contractId, missingIds[0]) as { data: string } | undefined;
+      if (row) {
+        const parsed = deepFreeze(JSON.parse(String(row.data)) as ContractVersionRecord);
+        fetchedById.set(parsed.id, parsed);
+        lruSet(cache, parsed.id, parsed, MAX_PARSED_VERSIONS);
+      }
+    } else {
+      const placeholders = missingIds.map(() => "?").join(", ");
+      const fetched = db
+        .prepare(`SELECT id, data FROM contract_versions WHERE contract_id = ? AND id IN (${placeholders})`)
+        .all(contractId, ...missingIds) as Array<{ id: string; data: string }>;
+      for (const row of fetched) {
+        const parsed = deepFreeze(JSON.parse(String(row.data)) as ContractVersionRecord);
+        fetchedById.set(parsed.id, parsed);
+        lruSet(cache, parsed.id, parsed, MAX_PARSED_VERSIONS);
+      }
+    }
+    for (let i = 0; i < missingIds.length; i++) {
+      result[missingIndices[i]] = fetchedById.get(missingIds[i]);
+    }
+  }
+
+  return result.filter((v): v is ContractVersionRecord => v !== undefined);
 }
 
 export function versionById(contractId: string, versionId: string): ContractVersionRecord {
-  const version = rows<ContractVersionRecord>("SELECT data FROM contract_versions WHERE contract_id = ? AND id = ?", contractId, versionId)[0];
-  if (!version) throw new HttpError(404, "合同版本不存在");
-  return version;
+  const db = getDb();
+  const cache = getVersionCache(db);
+  if (cache) {
+    const hit = lruGet(cache, versionId);
+    if (hit && hit.contractId === contractId) {
+      const exists = prepareCached(db, "SELECT 1 FROM contract_versions WHERE contract_id = ? AND id = ?").get(contractId, versionId);
+      if (exists) return hit;
+      cache.delete(versionId);
+    }
+  }
+  const row = prepareCached(db, VERSION_BY_ID_SQL).get(contractId, versionId) as { data: string } | undefined;
+  if (!row) throw new HttpError(404, "合同版本不存在");
+  const parsed = JSON.parse(String(row.data)) as ContractVersionRecord;
+  if (cache) {
+    deepFreeze(parsed);
+    lruSet(cache, parsed.id, parsed, MAX_PARSED_VERSIONS);
+  }
+  return parsed;
 }
 
 export function findingsFor(versionId: string): ReviewFindingRecord[] {
-  return rows("SELECT data FROM review_findings WHERE version_id = ? ORDER BY rowid", versionId);
+  return rows(FINDINGS_FOR_VERSION_SQL, versionId);
 }
 
 export function auditFor(contractId: string): AuditEventRecord[] {
-  return rows("SELECT data FROM audit_events WHERE contract_id = ? ORDER BY rowid DESC", contractId);
+  return rows(AUDIT_FOR_CONTRACT_SQL, contractId);
 }
 
 export function buildContractSummary(
@@ -53,19 +146,30 @@ export function buildContractSummary(
   hasReviewAudit = false,
 ): ContractRecord {
   const total = findings.length;
-  const resolved = findings.filter(item => item.status !== "pending").length;
-  const pendingHigh = findings.filter(item => item.riskLevel === "high" && item.status === "pending").length;
+  let resolved = 0;
+  let pendingHigh = 0;
+  for (let i = 0; i < findings.length; i++) {
+    const item = findings[i];
+    if (item.status !== "pending") resolved++;
+    else if (item.riskLevel === "high") pendingHigh++;
+  }
   const completionPct = contract.submitted
     ? 100
     : total > 0
       ? Math.round((resolved / total) * 100)
       : 0;
-  const reviewed = Boolean(contract.submitted || findings.length > 0 || hasReviewAudit);
-  const previewClauses = (version?.clauses ?? []).slice(0, 3).map(clause => ({
-    clauseNumber: clause.clauseNumber,
-    title: clause.title,
-    body: clause.body.length > 90 ? `${clause.body.slice(0, 90)}…` : clause.body,
-  }));
+  const reviewed = Boolean(contract.submitted || total > 0 || hasReviewAudit);
+  const clauses = version?.clauses ?? [];
+  const previewLen = Math.min(3, clauses.length);
+  const previewClauses = new Array(previewLen);
+  for (let i = 0; i < previewLen; i++) {
+    const clause = clauses[i];
+    previewClauses[i] = {
+      clauseNumber: clause.clauseNumber,
+      title: clause.title,
+      body: clause.body.length > 90 ? `${clause.body.slice(0, 90)}…` : clause.body,
+    };
+  }
   return {
     ...contract,
     previewClauses,
@@ -73,60 +177,94 @@ export function buildContractSummary(
   };
 }
 
+interface SummaryIndexEntry {
+  summary: ContractRecord;
+  riskLevels: Set<string>;
+}
+
+function getContractSummaryIndex(): SummaryIndexEntry[] {
+  const db = getDb();
+  return cachedByDomain<SummaryIndexEntry[]>(db, "contracts", "contract_summaries_index", () => {
+    const contracts = rows<ContractRecord>("SELECT data FROM contracts ORDER BY rowid");
+    if (contracts.length === 0) return [];
+
+    const versionIds = [...new Set(contracts.map(contract => contract.currentVersionId).filter(Boolean))];
+    const versionsById = new Map<string, ContractVersionRecord>();
+    const findingsByVersionId = new Map<string, ReviewFindingRecord[]>();
+
+    if (versionIds.length > 0) {
+      const cache = getVersionCache(db);
+      const missingVersionIds: string[] = [];
+      for (const vid of versionIds) {
+        const hit = cache ? lruGet(cache, vid) : undefined;
+        if (hit) versionsById.set(vid, hit);
+        else missingVersionIds.push(vid);
+      }
+      if (missingVersionIds.length > 0) {
+        const placeholders = missingVersionIds.map(() => "?").join(", ");
+        const fetched = db
+          .prepare(`SELECT data FROM contract_versions WHERE id IN (${placeholders})`)
+          .all(...missingVersionIds) as Array<{ data: string }>;
+        for (const row of fetched) {
+          const version = JSON.parse(String(row.data)) as ContractVersionRecord;
+          versionsById.set(version.id, version);
+          if (cache) {
+            deepFreeze(version);
+            lruSet(cache, version.id, version, MAX_PARSED_VERSIONS);
+          }
+        }
+      }
+
+      const placeholders = versionIds.map(() => "?").join(", ");
+      const findings = db
+        .prepare(`SELECT data FROM review_findings WHERE version_id IN (${placeholders}) ORDER BY rowid`)
+        .all(...versionIds) as Array<{ data: string }>;
+      for (const row of findings) {
+        const finding = JSON.parse(String(row.data)) as ReviewFindingRecord;
+        const bucket = findingsByVersionId.get(finding.versionId);
+        if (bucket) bucket.push(finding);
+        else findingsByVersionId.set(finding.versionId, [finding]);
+      }
+    }
+
+    const contractIds = contracts.map(contract => contract.id);
+    const reviewedContractIds = new Set<string>();
+    const contractPlaceholders = contractIds.map(() => "?").join(", ");
+    const reviewAuditRows = db
+      .prepare(
+        `SELECT DISTINCT contract_id FROM audit_events WHERE contract_id IN (${contractPlaceholders}) AND action IN ('playbook_review', 'review')`,
+      )
+      .all(...contractIds);
+    for (const row of reviewAuditRows) {
+      if (row.contract_id) reviewedContractIds.add(String(row.contract_id));
+    }
+
+    const entries: SummaryIndexEntry[] = [];
+    for (const contract of contracts) {
+      const candidateVersion = versionsById.get(contract.currentVersionId);
+      const version = candidateVersion?.contractId === contract.id ? candidateVersion : undefined;
+      const findings = version ? (findingsByVersionId.get(version.id) ?? []) : [];
+      const riskLevels = new Set<string>();
+      for (const f of findings) riskLevels.add(f.riskLevel);
+      entries.push({
+        summary: deepFreeze(buildContractSummary(contract, version, findings, reviewedContractIds.has(contract.id))),
+        riskLevels,
+      });
+    }
+    return entries;
+  });
+}
+
 export function listContractSummaries(filters?: { status?: string | null; riskLevel?: string | null }): ContractRecord[] {
   const status = filters?.status;
   const riskLevel = filters?.riskLevel;
-  const contracts = rows<ContractRecord>("SELECT data FROM contracts ORDER BY rowid").filter(contract => {
-    if (status === "locked" && contract.submitted === false) return false;
-    if (status === "draft" && contract.submitted) return false;
-    return true;
-  });
-  if (contracts.length === 0) return [];
-
-  const versionIds = [...new Set(contracts.map(contract => contract.currentVersionId).filter(Boolean))];
-  const versionsById = new Map<string, ContractVersionRecord>();
-  const findingsByVersionId = new Map<string, ReviewFindingRecord[]>();
-
-  if (versionIds.length > 0) {
-    const placeholders = versionIds.map(() => "?").join(", ");
-    const versions = rows<ContractVersionRecord>(
-      `SELECT data FROM contract_versions WHERE id IN (${placeholders})`,
-      ...versionIds,
-    );
-    for (const version of versions) {
-      versionsById.set(version.id, version);
-    }
-
-    const findings = rows<ReviewFindingRecord>(
-      `SELECT data FROM review_findings WHERE version_id IN (${placeholders}) ORDER BY rowid`,
-      ...versionIds,
-    );
-    for (const finding of findings) {
-      const bucket = findingsByVersionId.get(finding.versionId);
-      if (bucket) bucket.push(finding);
-      else findingsByVersionId.set(finding.versionId, [finding]);
-    }
-  }
-
-  const contractIds = contracts.map(contract => contract.id);
-  const reviewedContractIds = new Set<string>();
-  const contractPlaceholders = contractIds.map(() => "?").join(", ");
-  const reviewAuditRows = getDb()
-    .prepare(
-      `SELECT DISTINCT contract_id FROM audit_events WHERE contract_id IN (${contractPlaceholders}) AND action IN ('playbook_review', 'review')`,
-    )
-    .all(...contractIds);
-  for (const row of reviewAuditRows) {
-    if (row.contract_id) reviewedContractIds.add(String(row.contract_id));
-  }
-
+  const entries = getContractSummaryIndex();
   const summaries: ContractRecord[] = [];
-  for (const contract of contracts) {
-    const candidateVersion = versionsById.get(contract.currentVersionId);
-    const version = candidateVersion?.contractId === contract.id ? candidateVersion : undefined;
-    const findings = version ? (findingsByVersionId.get(version.id) ?? []) : [];
-    if (riskLevel && !findings.some(item => item.riskLevel === riskLevel)) continue;
-    summaries.push(buildContractSummary(contract, version, findings, reviewedContractIds.has(contract.id)));
+  for (const entry of entries) {
+    if (status === "locked" && entry.summary.submitted === false) continue;
+    if (status === "draft" && entry.summary.submitted) continue;
+    if (riskLevel && !entry.riskLevels.has(riskLevel)) continue;
+    summaries.push(entry.summary);
   }
   return summaries;
 }
@@ -142,31 +280,56 @@ export function deleteContract(contractId: string): { deletedId: string } {
       "SELECT data FROM conversations WHERE contract_id = ?",
       contractId,
     );
+    const updateConv = prepareCached(db, "UPDATE conversations SET contract_id = NULL, data = ? WHERE id = ?");
     for (const conv of linkedConvs) {
-      db.prepare("UPDATE conversations SET contract_id = NULL, data = ? WHERE id = ?")
-        .run(encode({ ...conv, contractId: null }), conv.id);
+      updateConv.run(encode({ ...conv, contractId: null }), conv.id);
     }
-    db.prepare("DELETE FROM review_findings WHERE contract_id = ?").run(contractId);
-    db.prepare("DELETE FROM audit_events WHERE contract_id = ?").run(contractId);
-    db.prepare("UPDATE contract_versions SET parent_version_id = NULL WHERE contract_id = ?").run(contractId);
-    db.prepare("DELETE FROM contract_versions WHERE contract_id = ?").run(contractId);
-    db.prepare("DELETE FROM contracts WHERE id = ?").run(contractId);
+    prepareCached(db, "DELETE FROM review_findings WHERE contract_id = ?").run(contractId);
+    prepareCached(db, "DELETE FROM audit_events WHERE contract_id = ?").run(contractId);
+    prepareCached(db, "UPDATE contract_versions SET parent_version_id = NULL WHERE contract_id = ?").run(contractId);
+    prepareCached(db, "DELETE FROM contract_versions WHERE contract_id = ?").run(contractId);
+    prepareCached(db, "DELETE FROM contracts WHERE id = ?").run(contractId);
     return { deletedId: contractId };
   });
 }
 
 export function contractDetail(contractId: string, baseVersionId?: string, versionId?: string) {
-  const contract = contractById(contractId);
-  const versions = versionsFor(contractId);
-  const version = versionById(contractId, versionId ?? contract.currentVersionId);
-  const base = baseVersionId ? versionById(contractId, baseVersionId) : versions.find(item => item.id === version.parentVersionId);
-  return { contract, version, versions, findings: findingsFor(version.id), auditEvents: auditFor(contractId),
-    diffs: diffClauses(base?.clauses, version.clauses), diffBaseVersionId: base?.id ?? null };
+  const db = getDb();
+  const cacheKey = JSON.stringify(["contract_detail", contractId, baseVersionId ?? null, versionId ?? null]);
+  return cachedByDomain(db, "contracts", cacheKey, () => {
+    const contract = contractById(contractId);
+    const versions = versionsFor(contractId);
+    const byId = new Map<string, ContractVersionRecord>();
+    for (const item of versions) byId.set(item.id, item);
+
+    const targetVersionId = versionId ?? contract.currentVersionId;
+    const version = byId.get(targetVersionId);
+    if (!version) throw new HttpError(404, "合同版本不存在");
+
+    let base: ContractVersionRecord | undefined;
+    if (baseVersionId !== undefined) {
+      base = byId.get(baseVersionId);
+      if (!base) throw new HttpError(404, "合同版本不存在");
+    } else if (version.parentVersionId) {
+      base = byId.get(version.parentVersionId);
+    }
+
+    return deepFreeze({
+      contract,
+      version,
+      versions,
+      findings: findingsFor(version.id),
+      auditEvents: auditFor(contractId),
+      diffs: diffClauses(base?.clauses, version.clauses),
+      diffBaseVersionId: base?.id ?? null,
+    });
+  });
 }
 
 export function createContract(input: z.infer<typeof contractInput>, clauses: ContractClause[], sourceFilename?: string) {
   if (!clauses.some(clause => clause.body)) throw new HttpError(422, "文档没有可导入的正文");
   return transaction(getDb(), () => {
+    const db = getDb();
     const actor = preferences();
     const createdAt = now();
     const contractId = id();
@@ -181,8 +344,8 @@ export function createContract(input: z.infer<typeof contractInput>, clauses: Co
       currentVersionId: version.id, currentVersionLabel: version.versionLabel, meta: { ...input.meta, sourceFilename },
       createdAt, updatedAt: createdAt,
     };
-    insertContract(getDb(), contract);
-    insertVersion(getDb(), version);
+    insertContract(db, contract);
+    insertVersion(db, version);
     audit(contractId, "import", { sourceFilename }, { versionLabel: version.versionLabel, clauseUid: null });
     return { contract: buildContractSummary(contract, version, [], false), version };
   });
@@ -192,9 +355,11 @@ export function ensureEditable(contract: ContractRecord): void {
   if (contract.submitted) throw new HttpError(409, "合同已锁定");
 }
 
+const UPDATE_CONTRACT_SQL = `UPDATE contracts SET current_version_id = ?, data = ?,
+  confirmed_version_id = COALESCE(?, confirmed_version_id) WHERE id = ?`;
+
 export function updateContract(contract: ContractRecord, confirmedVersionId?: string): void {
-  getDb().prepare(`UPDATE contracts SET current_version_id = ?, data = ?,
-    confirmed_version_id = COALESCE(?, confirmed_version_id) WHERE id = ?`)
+  prepareCached(getDb(), UPDATE_CONTRACT_SQL)
     .run(contract.currentVersionId, encode(contract), confirmedVersionId ?? null, contract.id);
 }
 
@@ -204,26 +369,69 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
   const db = getDb();
   const contract = contractById(contractId);
   ensureEditable(contract);
-  const base = versionById(contractId, baseVersionId);
-  const current = versionById(contractId, contract.currentVersionId);
-  const versions = versionsFor(contractId);
-  const byId = new Map(versions.map(version => [version.id, version]));
-  const targets = new Map(changes.map(change => [change.clauseUid, change]));
-  const baseClauses = new Map(base.clauses.map(clause => [clause.clauseUid, clause]));
-  if (changes.some(change => !baseClauses.has(change.clauseUid))) throw new HttpError(422, "目标条款不存在");
 
-  let cursor: ContractVersionRecord | undefined = current;
-  const conflicts = new Set<string>();
-  while (cursor && cursor.id !== base.id) {
-    const parent: ContractVersionRecord | undefined = cursor.parentVersionId ? byId.get(cursor.parentVersionId) : undefined;
-    const childByUid = new Map(cursor.clauses.map(clause => [clause.clauseUid, JSON.stringify(clause)]));
-    const parentByUid = new Map(parent?.clauses.map(clause => [clause.clauseUid, JSON.stringify(clause)]));
-    for (const uid of targets.keys()) if (parentByUid.get(uid) !== childByUid.get(uid)) conflicts.add(uid);
-    cursor = parent;
+  const targets = new Map<string, ClauseChange>();
+  for (const change of changes) targets.set(change.clauseUid, change);
+
+  let base: ContractVersionRecord;
+  let current: ContractVersionRecord;
+  let latestVersionNumber: number;
+
+  if (baseVersionId === contract.currentVersionId) {
+    current = versionById(contractId, contract.currentVersionId);
+    base = current;
+    const maxRow = prepareCached(db, MAX_VERSION_NUMBER_SQL).get(contractId) as { max_num: number | null } | undefined;
+    latestVersionNumber = Number(maxRow?.max_num ?? current.versionNumber);
+  } else {
+    const versions = versionsFor(contractId);
+    const byId = new Map<string, ContractVersionRecord>();
+    for (const item of versions) byId.set(item.id, item);
+    const foundBase = byId.get(baseVersionId);
+    if (!foundBase) throw new HttpError(404, "合同版本不存在");
+    const foundCurrent = byId.get(contract.currentVersionId);
+    if (!foundCurrent) throw new HttpError(404, "合同版本不存在");
+    base = foundBase;
+    current = foundCurrent;
+    latestVersionNumber = versions[0].versionNumber;
+
+    const baseClauseUids = new Set<string>();
+    for (const clause of base.clauses) baseClauseUids.add(clause.clauseUid);
+    for (const uid of targets.keys()) {
+      if (!baseClauseUids.has(uid)) throw new HttpError(422, "目标条款不存在");
+    }
+
+    let cursor: ContractVersionRecord | undefined = current;
+    const conflicts = new Set<string>();
+    while (cursor && cursor.id !== base.id) {
+      const parent: ContractVersionRecord | undefined = cursor.parentVersionId ? byId.get(cursor.parentVersionId) : undefined;
+      const childTargets = new Map<string, ContractClause>();
+      for (const clause of cursor.clauses) {
+        if (targets.has(clause.clauseUid)) childTargets.set(clause.clauseUid, clause);
+      }
+      const parentTargets = new Map<string, ContractClause>();
+      if (parent) {
+        for (const clause of parent.clauses) {
+          if (targets.has(clause.clauseUid)) parentTargets.set(clause.clauseUid, clause);
+        }
+      }
+      for (const uid of targets.keys()) {
+        if (!clausesEqual(parentTargets.get(uid), childTargets.get(uid))) conflicts.add(uid);
+      }
+      cursor = parent;
+    }
+    if (!cursor || conflicts.size) throw new HttpError(409, "合同版本冲突", {
+      conflictingClauseUids: cursor ? [...conflicts] : [...targets.keys()], baseVersion: base, currentVersion: current,
+    });
   }
-  if (!cursor || conflicts.size) throw new HttpError(409, "合同版本冲突", {
-    conflictingClauseUids: cursor ? [...conflicts] : [...targets.keys()], baseVersion: base, currentVersion: current,
-  });
+
+  if (base === current) {
+    const baseClauseUids = new Set<string>();
+    for (const clause of base.clauses) baseClauseUids.add(clause.clauseUid);
+    for (const uid of targets.keys()) {
+      if (!baseClauseUids.has(uid)) throw new HttpError(422, "目标条款不存在");
+    }
+  }
+
   const modified = new Set<string>();
   const bodyChanges = new Set<string>();
   const clauses = current.clauses.map(clause => {
@@ -237,18 +445,23 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
     return { ...clause, body: change.body, richHtml: richHtml || undefined };
   });
   if (!modified.size) return { contract, version: current, diffs: diffClauses(undefined, current.clauses) };
-  const versionNumber = versions[0].versionNumber + 1;
+
+  const versionNumber = latestVersionNumber + 1;
   const version: ContractVersionRecord = {
     id: id(), contractId, parentVersionId: current.id, versionNumber, versionLabel: `v1.${versionNumber - 1}`,
     actor: source === "ai_revision" ? "EchoAI" : preferences().name, source, summary,
     focusClauseUid: modified.values().next().value ?? null, clauses, createdAt: now(),
   };
   insertVersion(db, version);
+
+  const clauseByUid = new Map<string, ContractClause>();
+  for (const clause of clauses) clauseByUid.set(clause.clauseUid, clause);
+
   for (const finding of findingsFor(current.id)) {
     const touched = bodyChanges.has(finding.clauseUid);
     const appliedFinding = finding.id === acceptedFinding?.id ? acceptedFinding : undefined;
     if (touched && finding.riskLevel !== "high" && !appliedFinding) continue;
-    const clause = clauses.find(item => item.clauseUid === finding.clauseUid)!;
+    const clause = clauseByUid.get(finding.clauseUid)!;
     const excerptRange = locateExcerpt(clause.body, finding.originalExcerpt);
     insertFinding(db, {
       ...(appliedFinding ?? finding), id: id(), versionId: version.id, excerptGrounded: !!excerptRange, excerptRange,

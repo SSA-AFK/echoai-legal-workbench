@@ -88,6 +88,15 @@ export interface CreateConversationResponse {
 }
 
 export interface StreamDonePayload {
+  conversation?: {
+    id: string;
+    title: string;
+    groupLabel: "今天" | "昨天" | "前 7 天";
+    contractId: string | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+  userMessage?: MessageRecord;
   message?: MessageRecord;
   version?: { versionLabel?: string; focusClauseUid?: string };
   contract?: ContractRecord;

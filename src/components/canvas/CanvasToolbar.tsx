@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import {
   AlignCenter,
@@ -83,6 +83,16 @@ export function CanvasToolbar({
   onCustomSizeChange,
 }: CanvasToolbarProps) {
   const [exportOpen, setExportOpen] = useState(false);
+  const [, setEditorTick] = useState(0);
+
+  useEffect(() => {
+    if (!activeEditor) return;
+    const onTx = () => setEditorTick((n) => n + 1);
+    activeEditor.on("transaction", onTx);
+    return () => {
+      activeEditor.off("transaction", onTx);
+    };
+  }, [activeEditor]);
 
   function formatButton(
     title: string,

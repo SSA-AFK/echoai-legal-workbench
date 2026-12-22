@@ -2,7 +2,7 @@ import { stepCountIs, streamText, tool } from "ai";
 import { z } from "zod";
 import { HttpError } from "@/lib/http";
 import { createLegalModel, engineMode, LLMClient } from "@/lib/ai/llm";
-import { routeIntent, searchKnowledge } from "@/lib/ai/retrieval";
+import { classifyIntent, matchPlaybookRules, searchKnowledge } from "@/lib/ai/retrieval";
 import { prepareReview } from "@/lib/domain/review";
 import { prepareRevision } from "@/lib/domain/revision";
 import type { CitationItem, ContractCategory, ContractRecord, EngineMode, Stance } from "@/lib/types";
@@ -173,7 +173,7 @@ function buildSkills(
  */
 export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<LegalAgentTurnResult> {
   const mode = engineMode();
-  const routed = routeIntent(input.content, input.contract);
+  const initialIntent = classifyIntent(input.content, input.contract);
   const state: {
     citations: CitationItem[];
     steps: string[];
@@ -229,7 +229,7 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
       ? "clause_revision"
       : state.preparedReview
         ? "playbook_review"
-        : routed.intent;
+        : initialIntent;
 
     return {
       content: fullText.trim() || "已完成处理，请查看右侧合同画布或引用依据。",
@@ -247,14 +247,14 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
   // Offline deterministic execution invoking the exact same Skills
   const offlineOpts = { toolCallId: "offline", messages: [], context: undefined as never };
   let finalText = "";
-  if (routed.intent === "clause_revision" && input.contract) {
+  if (initialIntent === "clause_revision" && input.contract) {
     if (!input.baseVersionId) throw new HttpError(400, "修订请求必须携带 baseVersionId");
     await skills.propose_clause_revision.execute!(
       { instruction: input.content, clauseUids: input.clauseUids },
       { ...offlineOpts, toolCallId: "offline_rev" }
     );
     finalText = `已通过「条款合规修订」技能校验并提交 ${state.preparedRevision?.changes.length ?? 0} 条修订。`;
-  } else if (routed.intent === "playbook_review" && input.contract) {
+  } else if (initialIntent === "playbook_review" && input.contract) {
     await skills.run_playbook_review.execute!(
       { stance: input.contract.stance },
       { ...offlineOpts, toolCallId: "offline_revw" }
@@ -267,7 +267,8 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
       { query: input.content, category: input.contract?.category, limit: 3 },
       { ...offlineOpts, toolCallId: "offline_kb" }
     );
-    const ruleCitations: CitationItem[] = routed.rules.map((rule) => ({
+    const matchedRules = matchPlaybookRules(input.content, input.contract, "legal_qa");
+    const ruleCitations: CitationItem[] = matchedRules.map((rule) => ({
       sourceType: "playbook",
       id: rule.id,
       title: rule.dimension,
@@ -295,7 +296,7 @@ export async function runLegalAgentTurn(input: LegalAgentTurnInput): Promise<Leg
     citations: dedupeCitations(state.citations),
     steps: [...state.steps, "schema_validation"],
     warnings: state.warnings,
-    routeIntent: routed.intent,
+    routeIntent: initialIntent,
     engineMode: "offline_demo",
     invokedSkills: state.invokedSkills,
     preparedReview: state.preparedReview,

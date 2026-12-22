@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { memo } from "react";
 import type { Editor } from "@tiptap/react";
 import { sanitizeRichHtml } from "@/lib/documents/rich-text";
 import type {
@@ -35,7 +35,7 @@ export interface CanvasPaperPagesProps {
   diffFocusIdx: number;
   pulsedUid: string | null;
   liveDiffPreview: LiveDiffPreview | null;
-  drafts: Record<string, ClauseDraft>;
+  draftsRef: React.MutableRefObject<Record<string, ClauseDraft>>;
   focusUid: string | undefined;
   onBeginEdit: (uid: string) => void;
   onDraftChange: (clauseUid: string, draft: ClauseDraft) => void;
@@ -44,7 +44,7 @@ export interface CanvasPaperPagesProps {
   onInsertClause: (title: string, body: string) => Promise<void>;
 }
 
-export function CanvasPaperPages({
+export const CanvasPaperPages = memo(function CanvasPaperPages({
   contract,
   version,
   pages,
@@ -63,7 +63,7 @@ export function CanvasPaperPages({
   diffFocusIdx,
   pulsedUid,
   liveDiffPreview,
-  drafts,
+  draftsRef,
   focusUid,
   onBeginEdit,
   onDraftChange,
@@ -251,11 +251,11 @@ export function CanvasPaperPages({
                               clauseUid={clause.clauseUid}
                               clauseTitle={clause.title}
                               clauseNumber={clause.clauseNumber}
-                              initialBody={drafts[clause.clauseUid]?.body ?? clause.body}
-                              initialRichHtml={drafts[clause.clauseUid]?.richHtml ?? clause.richHtml}
+                              initialBody={draftsRef.current[clause.clauseUid]?.body ?? clause.body}
+                              initialRichHtml={draftsRef.current[clause.clauseUid]?.richHtml ?? clause.richHtml}
                               autoFocus={focusUid === clause.clauseUid}
                               busyAi={busyAi || saving}
-                              onChange={(draft) => onDraftChange(clause.clauseUid, draft)}
+                              onChange={onDraftChange}
                               onFocusEditor={onFocusEditor}
                               onSelectionAiAction={onSelectionAiAction}
                             />
@@ -419,4 +419,4 @@ export function CanvasPaperPages({
       </div>
     </div>
   );
-}
+});

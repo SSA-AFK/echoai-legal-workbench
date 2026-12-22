@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { AlertTriangle } from "lucide-react";
 import { plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text";
@@ -43,7 +43,7 @@ export interface ContractCanvasProps {
 
 const CLAUSES_PER_PAGE = 4;
 
-export function ContractCanvas({
+export const ContractCanvas = memo(function ContractCanvas({
   detail,
   expanded,
   onToggleExpand,
@@ -69,10 +69,10 @@ export function ContractCanvas({
 
   const [viewMode, setViewMode] = useState<"diff" | "clean">("diff");
   const [editing, setEditMode] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, ClauseDraft>>({});
+  const draftsRef = useRef<Record<string, ClauseDraft>>({});
   const [focusUid, setFocusUid] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [active, setActive] = useState<{ editor: Editor } | null>(null);
+  const [activeEditorState, setActiveEditorState] = useState<Editor | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [currentPage, setCurrentPage] = useState(1);
@@ -112,7 +112,7 @@ export function ContractCanvas({
   const isLatestVersion = version.id === contract.currentVersionId;
   const canEdit = isLatestVersion && !contract.submitted;
   const editMode = editing && canEdit;
-  const activeEditor = editMode && !saving && active && !active.editor.isDestroyed ? active.editor : null;
+  const activeEditor = editMode && !saving && activeEditorState && !activeEditorState.isDestroyed ? activeEditorState : null;
 
   const diffMap = useMemo(() => {
     const m = new Map<string, ClauseDiffResult>();
@@ -138,27 +138,35 @@ export function ContractCanvas({
     return null;
   }, [versions, version.id]);
 
-  function beginEdit(uid?: string) {
+  const beginEdit = useCallback((uid?: string) => {
     if (!canEdit) return;
     setFocusUid(uid);
     setViewMode("clean");
     setEditMode(true);
-  }
+  }, [canEdit]);
 
-  function exitEdit() {
-    setDrafts({});
-    setActive(null);
+  const exitEdit = useCallback(() => {
+    draftsRef.current = {};
+    setActiveEditorState(null);
     setFocusUid(undefined);
     setEditMode(false);
     setViewMode("diff");
-  }
+  }, []);
+
+  const handleDraftChange = useCallback((uid: string, draft: ClauseDraft) => {
+    draftsRef.current[uid] = draft;
+  }, []);
+
+  const handleFocusEditor = useCallback((editor: Editor | null) => {
+    setActiveEditorState((prev) => (prev === editor ? prev : editor));
+  }, []);
 
   const handleToggleEdit = async () => {
     if (!canEdit || saving) return;
     if (!editMode) return beginEdit();
     const changes: ConflictState["pendingChanges"] = [];
     for (const clause of version.clauses) {
-      const draft = drafts[clause.clauseUid];
+      const draft = draftsRef.current[clause.clauseUid];
       if (!draft) continue;
       const original = sanitizeRichHtml(clause.richHtml || "") || plainTextToRichHtml(clause.body);
       if (draft.body !== clause.body || draft.richHtml !== original) {
@@ -305,11 +313,11 @@ export function ContractCanvas({
         diffFocusIdx={diffFocusIdx}
         pulsedUid={pulsedUid}
         liveDiffPreview={liveDiffPreview}
-        drafts={drafts}
+        draftsRef={draftsRef}
         focusUid={focusUid}
         onBeginEdit={beginEdit}
-        onDraftChange={(uid, draft) => setDrafts((prev) => ({ ...prev, [uid]: draft }))}
-        onFocusEditor={(editor) => setActive(editor ? { editor } : null)}
+        onDraftChange={handleDraftChange}
+        onFocusEditor={handleFocusEditor}
         onSelectionAiAction={expanded ? onSendFloatingAi : onSelectionAiAction}
         onInsertClause={onInsertClause}
       />
@@ -344,4 +352,4 @@ export function ContractCanvas({
       />
     </aside>
   );
-}
+});

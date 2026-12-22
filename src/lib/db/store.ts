@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
+import { cachedByDomain, prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { encode, insertAudit, insertContract, insertFinding, insertVersion } from "@/lib/db/writers";
 import type { AuditEventRecord, UserPreferences } from "@/lib/types";
@@ -10,14 +11,20 @@ export const now = () => new Date().toISOString();
 export const id = randomUUID;
 
 export function rows<T>(sql: string, ...params: SQLInputValue[]): T[] {
-  return getDb()
-    .prepare(sql)
+  return prepareCached(getDb(), sql)
     .all(...params)
     .map((row) => JSON.parse(String(row.data)) as T);
 }
 
+const PREFS_SQL = "SELECT data FROM user_preferences WHERE id = 1";
+
 export function preferences(): UserPreferences {
-  return rows<UserPreferences>("SELECT data FROM user_preferences WHERE id = 1")[0];
+  const db = getDb();
+  const cached = cachedByDomain<UserPreferences>(db, "preferences", "user_preferences", () => {
+    const row = prepareCached(db, PREFS_SQL).get() as { data: string } | undefined;
+    return JSON.parse(String(row?.data)) as UserPreferences;
+  });
+  return { ...cached };
 }
 
 export function audit(

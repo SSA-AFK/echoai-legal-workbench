@@ -1,4 +1,5 @@
 import { contractById, ensureEditable, findingsFor, versionById } from "@/lib/domain/contracts";
+import { prepareCached } from "@/lib/db/cache";
 import { getDb } from "@/lib/db/client";
 import { HttpError } from "@/lib/http";
 import { LLMClient } from "@/lib/ai/llm";
@@ -14,22 +15,32 @@ export async function prepareReview(contract: ContractRecord, options: Partial<R
   const routed = routeIntent(query, scope, "playbook_review");
   const client = new LLMClient();
   const outputs = await client.review(version.clauses, routed.rules, routed.knowledge, scope.stance, contract.meta);
+  const clauseByUid = new Map(version.clauses.map(item => [item.clauseUid, item]));
+  const ruleById = new Map(routed.rules.map(item => [item.id, item]));
+  const matchedRuleIds = new Set<string>();
   const citations: CitationItem[] = [...routed.knowledge];
   const findings = outputs.map(output => {
-    const clause = version.clauses.find(item => item.clauseUid === output.clauseUid)!;
-    const rule = routed.rules.find(item => item.id === output.ruleId)!;
+    const clause = clauseByUid.get(output.clauseUid)!;
+    const rule = ruleById.get(output.ruleId)!;
+    matchedRuleIds.add(output.ruleId);
     citations.push({ sourceType: "clause", id: clause.clauseUid, title: clause.title,
       excerpt: output.originalExcerpt, grounded: output.excerptGrounded });
     return { ...output, clauseTitle: clause.title, ruleRef: `${rule.kbName} · ${rule.dimension}` };
   });
-  for (const rule of routed.rules.filter(rule => findings.some(finding => finding.ruleId === rule.id))) {
-    citations.push({ sourceType: "playbook", id: rule.id, title: rule.dimension, excerpt: rule.standardPosition, grounded: true });
+  for (const rule of routed.rules) {
+    if (matchedRuleIds.has(rule.id)) {
+      citations.push({ sourceType: "playbook", id: rule.id, title: rule.dimension, excerpt: rule.standardPosition, grounded: true });
+    }
   }
   return { contractId: contract.id, version, ...scope, findings, citations, engineMode: client.engineMode };
 }
 
+const UPDATE_FINDING_SQL = "UPDATE review_findings SET risk_level = ?, status = ?, data = ? WHERE id = ?";
+const DELETE_FINDING_SQL = "DELETE FROM review_findings WHERE id = ?";
+
 /** Persists a completed review only when its target snapshot is still current. */
 export function persistReview(review: Awaited<ReturnType<typeof prepareReview>>) {
+  const db = getDb();
   const contract = contractById(review.contractId);
   ensureEditable(contract);
   if (contract.currentVersionId !== review.version.id) throw new HttpError(409, "审查期间合同版本已更新", {
@@ -37,6 +48,8 @@ export function persistReview(review: Awaited<ReturnType<typeof prepareReview>>)
   });
   const existing = findingsFor(review.version.id);
   const retained = new Set<string>();
+  const updateStmt = prepareCached(db, UPDATE_FINDING_SQL);
+  const deleteStmt = prepareCached(db, DELETE_FINDING_SQL);
   const findings = review.findings.map(output => {
     const prior = existing.find(finding => !retained.has(finding.id) && finding.clauseUid === output.clauseUid &&
       (finding.ruleId === output.ruleId || !finding.ruleId && finding.riskLevel === output.riskLevel));
@@ -52,14 +65,13 @@ export function persistReview(review: Awaited<ReturnType<typeof prepareReview>>)
       status: sameFinding ? prior.status : "pending" as const, decidedBy: sameFinding ? prior.decidedBy : null,
       decidedAt: sameFinding ? prior.decidedAt : null, createdAt: prior?.createdAt ?? now(),
     };
-    if (prior) getDb().prepare("UPDATE review_findings SET risk_level = ?, status = ?, data = ? WHERE id = ?")
-      .run(finding.riskLevel, finding.status, encode(finding), finding.id);
-    else insertFinding(getDb(), finding);
+    if (prior) updateStmt.run(finding.riskLevel, finding.status, encode(finding), finding.id);
+    else insertFinding(db, finding);
     return finding;
   });
   for (const prior of existing) {
     if (!retained.has(prior.id) && prior.riskLevel !== "high" && prior.status === "pending") {
-      getDb().prepare("DELETE FROM review_findings WHERE id = ?").run(prior.id);
+      deleteStmt.run(prior.id);
     }
   }
   audit(contract.id, "playbook_review", {
