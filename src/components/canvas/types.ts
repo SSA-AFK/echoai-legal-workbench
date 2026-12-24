@@ -14,6 +14,7 @@ export interface ContractDetailBundle {
   findings: ReviewFindingRecord[];
   auditEvents: AuditEventRecord[];
   diffs: ClauseDiffResult[];
+  accessLevel?: "viewer" | "editor" | "owner";
 }
 
 export interface ConflictState {

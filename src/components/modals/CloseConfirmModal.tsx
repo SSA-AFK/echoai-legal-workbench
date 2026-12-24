@@ -58,6 +58,7 @@ export function CloseConfirmModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="取消关闭确认"
             className="w-[22px] h-[22px] rounded-[6px] text-[#9ca3af] hover:bg-[#ebeff2] hover:text-[#131a22] inline-flex items-center justify-center cursor-pointer"
           >
             <X className="w-[14px] h-[14px]" />

@@ -1,15 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClauseDraft } from "./TiptapClauseEditor";
 import type { ContractVersionRecord } from "@/lib/types";
-import { sanitizeRichHtml } from "@/lib/documents/rich-text";
+import { plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text";
 
 // The canvas is keyed by contract + version. Never replay a draft against another snapshot.
 export function useClauseDrafts(version: ContractVersionRecord, editable: boolean, restore: () => void) {
   const key = "echoai:draft:" + sessionStorage.getItem("echoai.uid") + ":" + version.contractId + ":" + version.id;
   const draftsRef = useRef<Record<string, ClauseDraft>>({});
   const [draftNotice, setNotice] = useState("");
+  const [hasDraft, setHasDraft] = useState(false);
+  const [draftPersistError, setDraftPersistError] = useState(false);
+
+  const computeHasChanges = useCallback(
+    (drafts: Record<string, ClauseDraft>) => {
+      for (const clause of version.clauses) {
+        const draft = drafts[clause.clauseUid];
+        if (!draft) continue;
+        const original = sanitizeRichHtml(clause.richHtml || "") || plainTextToRichHtml(clause.body);
+        if (draft.body !== clause.body || (draft.richHtml ?? "") !== original) {
+          return true;
+        }
+      }
+      return false;
+    },
+    [version.clauses]
+  );
+
   useEffect(() => {
-    if (!editable) return;
+    if (!editable) {
+      draftsRef.current = {};
+      setHasDraft(false);
+      setDraftPersistError(false);
+      setNotice("");
+      return;
+    }
     try {
       const raw = sessionStorage.getItem(key);
       if (!raw) return;
@@ -21,27 +45,48 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
         if (typeof draft?.body !== "string" || typeof draft.richHtml !== "string") throw new Error("草稿格式无效");
         drafts[clauseUid] = { body: draft.body, richHtml: sanitizeRichHtml(draft.richHtml) };
       }
-      if (Object.keys(drafts).length) {
+      if (Object.keys(drafts).length && computeHasChanges(drafts)) {
         draftsRef.current = drafts;
+        setHasDraft(true);
         restore();
         setNotice("已恢复本标签页草稿");
       }
     } catch {
       setNotice("本地草稿读取失败，请检查浏览器存储");
     }
-  }, [editable, key, restore, version.clauses]);
+  }, [computeHasChanges, editable, key, restore, version.clauses]);
 
-  const handleDraftChange = useCallback((uid: string, draft: ClauseDraft) => {
-    draftsRef.current[uid] = draft;
-    try {
-      sessionStorage.setItem(key, JSON.stringify(draftsRef.current));
-      setNotice("草稿已暂存于本标签页");
-    } catch {
-      setNotice("暂存失败，请勿刷新并尽快保存");
-    }
-  }, [key]);
+  const handleDraftChange = useCallback(
+    (uid: string, draft: ClauseDraft) => {
+      draftsRef.current[uid] = draft;
+      const changed = computeHasChanges(draftsRef.current);
+      setHasDraft(changed);
+      if (!changed) {
+        try {
+          sessionStorage.removeItem(key);
+          setDraftPersistError(false);
+          setNotice("");
+        } catch {
+          setNotice("无法清理本地草稿");
+        }
+        return;
+      }
+      try {
+        sessionStorage.setItem(key, JSON.stringify(draftsRef.current));
+        setDraftPersistError(false);
+        setNotice("未保存 · 本地草稿已暂存");
+      } catch {
+        setDraftPersistError(true);
+        setNotice("未保存 · 本地暂存失败，请勿刷新并尽快保存");
+      }
+    },
+    [computeHasChanges, key]
+  );
+
   const clearDraft = useCallback(() => {
     draftsRef.current = {};
+    setHasDraft(false);
+    setDraftPersistError(false);
     try {
       sessionStorage.removeItem(key);
       setNotice("");
@@ -49,5 +94,6 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
       setNotice("无法清理本地草稿");
     }
   }, [key]);
-  return { draftsRef, draftNotice, handleDraftChange, clearDraft };
+
+  return { draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft };
 }

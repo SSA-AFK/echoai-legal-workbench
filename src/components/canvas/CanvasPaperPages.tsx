@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo } from "react";
+import React, { memo, useEffect, useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import { sanitizeRichHtml } from "@/lib/documents/rich-text";
 import type {
@@ -14,6 +14,8 @@ import { TiptapClauseEditor, type ClauseDraft } from "./TiptapClauseEditor";
 import type { LiveDiffPreview } from "./types";
 
 const RULER_TICKS = [0, 2, 4, 6, 8, 10, 12, 14, 16];
+export const PAPER_BASE_WIDTH = 650;
+const PAPER_HORIZONTAL_PADDING = 32;
 
 export interface CanvasPaperPagesProps {
   contract: ContractRecord;
@@ -42,6 +44,8 @@ export interface CanvasPaperPagesProps {
   onFocusEditor: (editor: Editor | null) => void;
   onSelectionAiAction: (prompt: string) => Promise<void>;
   onInsertClause: (title: string, body: string) => Promise<void>;
+  onFitZoomChange: (fitPercent: number) => void;
+  onVisiblePageChange: (page: number) => void;
 }
 
 export const CanvasPaperPages = memo(function CanvasPaperPages({
@@ -70,35 +74,96 @@ export const CanvasPaperPages = memo(function CanvasPaperPages({
   onFocusEditor,
   onSelectionAiAction,
   onInsertClause,
+  onFitZoomChange,
+  onVisiblePageChange,
 }: CanvasPaperPagesProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      const available = Math.max(240, el.clientWidth - PAPER_HORIZONTAL_PADDING);
+      const nextFit = Math.max(35, Math.min(100, Math.floor((available / PAPER_BASE_WIDTH) * 100)));
+      onFitZoomChange(nextFit);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onFitZoomChange]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let rafId: number | null = null;
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const containerRect = el.getBoundingClientRect();
+        const anchorY = containerRect.top + containerRect.height * 0.35;
+        let bestPage = 1;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (let i = 1; i <= pages.length; i++) {
+          const pageEl = el.querySelector(`#docx-page-${i}`);
+          if (!pageEl) continue;
+          const rect = pageEl.getBoundingClientRect();
+          if (rect.top <= anchorY && rect.bottom >= anchorY) {
+            bestPage = i;
+            break;
+          }
+          const dist = Math.min(Math.abs(rect.top - anchorY), Math.abs(rect.bottom - anchorY));
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPage = i;
+          }
+        }
+        onVisiblePageChange(bestPage);
+      });
+    };
+    el.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", handleScroll);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [pages.length, onVisiblePageChange]);
+
   const partyAName =
     contract.meta.partyA || (contract.stance === "甲方" ? preferences.company : contract.counterparty || "待补充甲方");
   const partyBName =
     contract.meta.partyB || (contract.stance === "乙方" ? preferences.company : contract.counterparty || "待补充乙方");
 
   return (
-    <div className="flex-1 overflow-auto docx-paper-bg relative px-5 pb-9 flex flex-col items-center gap-[22px]">
-      {/* Sticky Word Ruler */}
-      <div
-        className="sticky top-0 z-[8] w-[calc(100%+40px)] -mx-5 mb-[2px] h-[22px] shrink-0 flex items-center justify-center border-b select-none pointer-events-none"
-        style={{ background: "#f4f5f7", borderColor: "#d4d8df" }}
-        aria-hidden="true"
-      >
+    <div
+      ref={scrollRef}
+      data-testid="canvas-paper-scroll"
+      className="flex-1 overflow-auto docx-paper-bg relative"
+    >
+      <div className="min-w-full w-max flex flex-col items-center px-4 pb-9 gap-[22px]">
+        {/* Sticky Word Ruler */}
         <div
-          className="docx-ruler-inner w-full max-w-[650px] h-[14px] relative flex items-end justify-between px-[58px] text-[9px] text-[#7b8492] leading-none border border-[#d0d5dd]"
-          style={{
-            background:
-              "linear-gradient(90deg, #e3e6eb 0 56px, #ffffff 56px calc(100% - 56px), #e3e6eb calc(100% - 56px) 100%)",
-          }}
+          className="sticky top-0 z-[8] w-[calc(100%+32px)] -mx-4 mb-[2px] h-[22px] shrink-0 flex items-center justify-center border-b select-none pointer-events-none"
+          style={{ background: "#f4f5f7", borderColor: "#d4d8df" }}
+          aria-hidden="true"
         >
-          {RULER_TICKS.map((n) => (
-            <span key={n}>{n}</span>
-          ))}
+          <div
+            className="docx-ruler-inner h-[14px] relative flex items-end justify-between px-[58px] text-[9px] text-[#7b8492] leading-none border border-[#d0d5dd]"
+            style={{
+              width: Math.round((PAPER_BASE_WIDTH * zoom) / 100),
+              background:
+                "linear-gradient(90deg, #e3e6eb 0 56px, #ffffff 56px calc(100% - 56px), #e3e6eb calc(100% - 56px) 100%)",
+            }}
+          >
+            {RULER_TICKS.map((n) => (
+              <span key={n}>{n}</span>
+            ))}
+          </div>
         </div>
-      </div>
 
-      {/* Paginated A4 Pages */}
-      <div className="w-full flex flex-col items-center gap-[22px]" style={{ zoom: zoom / 100 }}>
+        {/* Paginated A4 Pages */}
+        <div className="flex flex-col items-center gap-[22px]" style={{ zoom: zoom / 100 }}>
         {pages.map((pageClauses, pageIdx) => {
           const pageNum = pageIdx + 1;
           const isFirst = pageIdx === 0;
@@ -116,7 +181,7 @@ export const CanvasPaperPages = memo(function CanvasPaperPages({
             >
               <div className="flex-1 text-justify">
                 {preferences.headerFooter && (
-                  <div className="flex items-baseline justify-between gap-3 pb-1.5 mb-5 border-b border-[#8c959f] text-[10.5px] text-[#59636e] tracking-[0.02em]">
+                  <div className="flex items-baseline justify-between gap-3 pb-1.5 mb-5 border-b border-[#8c959f] text-[10.5px] text-[#59636e] tracking-[0.02em] select-none">
                     <span>{contract.title}</span>
                     <span>合同编号：{contract.meta.code || contract.id.toUpperCase()}</span>
                   </div>
@@ -409,13 +474,14 @@ export const CanvasPaperPages = memo(function CanvasPaperPages({
               </div>
 
               {preferences.headerFooter && (
-                <div className="mt-6 pt-2 border-t border-[#cbd2d9] flex items-center justify-center text-[10.5px] text-[#59636e] tabular-nums tracking-[0.04em]">
-                  第 {pageNum} 页 / 共 {pages.length} 页
+                <div className="mt-6 pt-2 border-t border-[#cbd2d9] flex items-center justify-center text-[10.5px] text-[#59636e] tabular-nums tracking-[0.04em] select-none">
+                  预览第 {pageNum} 页 / 共 {pages.length} 页
                 </div>
               )}
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );

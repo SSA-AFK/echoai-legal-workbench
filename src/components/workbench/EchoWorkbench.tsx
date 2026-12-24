@@ -19,6 +19,7 @@ import {
   type ConflictState,
   type ContractDetailBundle,
   type LiveDiffPreview,
+  type SaveEditsResult,
 } from "@/components/canvas/ContractCanvas";
 import { KnowledgeBaseView } from "@/components/knowledge/KnowledgeBaseView";
 import { Sidebar, type MainView } from "@/components/layout/Sidebar";
@@ -73,7 +74,15 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const [toastMsg, setToastMsg] = useState("");
   const [toastShow, setToastShow] = useState(false);
+  const [lastSavedVersionId, setLastSavedVersionId] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canvasDirtyRef = useRef(false);
+  const canvasPersistErrorRef = useRef(false);
+
+  const confirmLeaveUnsavedDraft = useCallback((actionLabel: string) => {
+    if (!canvasDirtyRef.current) return true;
+    return window.confirm(`当前有未保存的编辑草稿，${actionLabel}将离开当前编辑状态，确认继续？`);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -99,7 +108,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     }
   }, []);
 
-  const services = { contracts, conversations, setConversations, fetchBootstrap, showToast };
+  const services = { contracts, conversations, setConversations, fetchBootstrap, showToast, confirmLeave: confirmLeaveUnsavedDraft };
   const navigation = useWorkbenchNavigation(services);
   const {
     loading, view, setView, activeConvId, setActiveConvId, messages, setMessages,
@@ -117,6 +126,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
         setSearchOpen((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
+        if (!confirmLeaveUnsavedDraft("新建对话")) return;
         navRequestSeqRef.current += 1;
         setView("home");
         setActiveConvId(null);
@@ -264,50 +274,68 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
   const handleSaveManualEdits = async (
     changes: ConflictState["pendingChanges"],
     baseVersionId: string
-  ): Promise<boolean> => {
-    if (!activeDetail) return false;
+  ): Promise<SaveEditsResult> => {
+    if (!activeDetail) return { ok: false, error: "当前未打开合同" };
     try {
       const data = await apiClient.reviseContract(activeDetail.contract.id, { baseVersionId, changes });
+      if (data.version?.id) setLastSavedVersionId(data.version.id);
       await Promise.all([loadContractDetail(activeDetail.contract.id), fetchBootstrap()]);
       if (changes[0]?.clauseUid) setLastPulsedUid(changes[0].clauseUid);
       showToast(`手动修订已保存为 ${data.version?.versionLabel || "新版本"}`);
-      return true;
+      return { ok: true };
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setConflict({
-          message: err.message || "同条款已被其他修订更新",
-          conflictingClauseUids: (err.data.conflictingClauseUids as string[]) || [],
-          latestVersion: err.data.latestVersion as ConflictState["latestVersion"],
-          pendingChanges: changes,
-        });
-        return false;
+        const rawLatest = (err.data.currentVersion ?? err.data.latestVersion) as
+          | ConflictState["latestVersion"]
+          | undefined;
+        if (rawLatest && typeof rawLatest.id === "string" && typeof rawLatest.versionLabel === "string") {
+          setConflict({
+            message: err.message || "同条款已被其他修订更新",
+            conflictingClauseUids: Array.isArray(err.data.conflictingClauseUids)
+              ? (err.data.conflictingClauseUids as string[])
+              : [],
+            latestVersion: rawLatest,
+            pendingChanges: changes,
+          });
+          return { ok: false, conflict: true, error: err.message || "同条款版本冲突" };
+        }
       }
-      showToast(err instanceof Error ? err.message : "保存修订失败");
-      return false;
+      const message = err instanceof Error ? err.message : "保存修订失败";
+      showToast(message);
+      return { ok: false, error: message };
     }
   };
 
   const handleInsertClause = async (title: string, body: string) => {
     if (!activeDetail) return;
     const uid = `cl_custom_${Date.now().toString(36)}`;
-    const ok = await handleSaveManualEdits([{ clauseUid: uid, body: `${title}\n${body}` }], activeDetail.version.id);
-    if (ok) showToast("已插入新条款并生成新版本");
+    const result = await handleSaveManualEdits([{ clauseUid: uid, body: `${title}\n${body}` }], activeDetail.version.id);
+    if (result.ok) showToast("已插入新条款并生成新版本");
   };
 
-  const handleResolveConflict = async (mode: "reload" | "force_overwrite") => {
-    if (!activeDetail || !conflict) return;
+  const handleResolveConflict = async (
+    mode: "reload" | "force_overwrite",
+    latestChanges?: ConflictState["pendingChanges"]
+  ): Promise<boolean> => {
+    if (!activeDetail || !conflict) return false;
     if (mode === "reload") {
-      await loadContractDetail(activeDetail.contract.id);
+      const loaded = await loadContractDetail(activeDetail.contract.id);
+      if (!loaded) return false;
       setConflict(null);
       showToast("已刷新为服务端最新版本");
-      return;
+      return true;
     }
-    if (conflict.pendingChanges.length > 0) {
-      const ok = await handleSaveManualEdits(conflict.pendingChanges, conflict.latestVersion.id);
-      if (ok) setConflict(null);
-    } else {
-      setConflict(null);
+    const changesToApply = latestChanges && latestChanges.length > 0 ? latestChanges : [];
+    if (changesToApply.length > 0) {
+      const result = await handleSaveManualEdits(changesToApply, conflict.latestVersion.id);
+      if (result.ok) {
+        setConflict(null);
+        return true;
+      }
+      return false;
     }
+    setConflict(null);
+    return true;
   };
 
   const handleExport = async (format: ExportFormat) => {
@@ -332,11 +360,26 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const handleFinalizeAction = async (action: "confirm_lock" | "save_draft" | "discard") => {
     if (!activeDetail) return;
+    if (action === "save_draft" && canvasDirtyRef.current && canvasPersistErrorRef.current) {
+      setCloseGateOpen(false);
+      setCloseAfterGate(false);
+      showToast("本地暂存失败（浏览器存储不可用或已满），请直接点击「保存新版本」");
+      return;
+    }
     try {
       await apiClient.finalizeContract(activeDetail.contract.id, { action, baseVersionId: activeDetail.version.id });
       setCloseGateOpen(false);
       await fetchBootstrap();
       if (closeAfterGate) {
+        if (action !== "save_draft") {
+          try {
+            sessionStorage.removeItem(
+              "echoai:draft:" + sessionStorage.getItem("echoai.uid") + ":" + activeDetail.contract.id + ":" + activeDetail.version.id
+            );
+          } catch {
+            // ignore storage errors
+          }
+        }
         setCanvasVisible(false);
         setTimeout(() => {
           setActiveDetail(null);
@@ -359,16 +402,33 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
   };
 
   const handleRequestCloseCanvas = () => {
-    if (activeDetail && activeDetail.contract.hasUnconfirmedEdits && !activeDetail.contract.submitted) {
+    const canShowCloseGate = Boolean(
+      activeDetail &&
+        activeDetail.accessLevel !== "viewer" &&
+        activeDetail.version.id === activeDetail.contract.currentVersionId &&
+        activeDetail.contract.hasUnconfirmedEdits &&
+        !activeDetail.contract.submitted
+    );
+    if (canShowCloseGate) {
       setCloseAfterGate(true);
       setCloseGateOpen(true);
-    } else {
-      setCanvasVisible(false);
-      setTimeout(() => {
-        setActiveDetail(null);
-        setCanvasExpanded(false);
-      }, 240);
+      return;
     }
+    if (!confirmLeaveUnsavedDraft("关闭合同面板")) return;
+    if (activeDetail) {
+      try {
+        sessionStorage.removeItem(
+          "echoai:draft:" + sessionStorage.getItem("echoai.uid") + ":" + activeDetail.contract.id + ":" + activeDetail.version.id
+        );
+      } catch {
+        // ignore storage errors on explicit close
+      }
+    }
+    setCanvasVisible(false);
+    setTimeout(() => {
+      setActiveDetail(null);
+      setCanvasExpanded(false);
+    }, 240);
   };
 
   const handleSavePreferences = async (patch: Partial<UserPreferences>) => {
@@ -431,22 +491,36 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const onToggleSidebarCollapse = useCallback(() => setSidebarCollapsed((v) => !v), []);
   const onSidebarSelectView = useCallback((v: MainView) => {
+    if (v !== "home" && v !== "chat" && !confirmLeaveUnsavedDraft("切换视图")) return;
     navRequestSeqRef.current += 1;
     setView(v);
     if (v !== "home" && v !== "chat") setCanvasExpanded(false);
-  }, []);
+  }, [confirmLeaveUnsavedDraft]);
   const onSidebarNewChat = useCallback(() => {
+    if (!confirmLeaveUnsavedDraft("新建对话")) return;
     navRequestSeqRef.current += 1;
     setView("home");
     setActiveConvId(null);
     setMessages([]);
     setCanvasExpanded(false);
-  }, []);
+  }, [confirmLeaveUnsavedDraft]);
   const onOpenSearchModal = useCallback(() => setSearchOpen(true), []);
   const onOpenSettingsModal = useCallback(() => setSettingsOpen(true), []);
   const onSidebarSelectConversation = useCallback((conv: ConversationRecord) => {
+    if (conv.id !== activeConvId && !confirmLeaveUnsavedDraft("切换会话")) return;
     void loadConversation(conv.id);
-  }, [loadConversation]);
+  }, [activeConvId, confirmLeaveUnsavedDraft, loadConversation]);
+  const onOpenContractGuarded = useCallback(
+    (id: string, switchToChat: boolean) => {
+      if (activeDetailRef.current?.contract.id !== id && !confirmLeaveUnsavedDraft("切换合同")) return;
+      void openContractInPlace(id, switchToChat);
+    },
+    [confirmLeaveUnsavedDraft, openContractInPlace]
+  );
+  const onCanvasDirtyChange = useCallback((dirty: boolean, persistFailed = false) => {
+    canvasDirtyRef.current = dirty;
+    canvasPersistErrorRef.current = persistFailed;
+  }, []);
 
   const onCanvasSelectionAi = useCallback((prompt: string) => {
     if (window.matchMedia("(max-width: 760px)").matches) {
@@ -482,7 +556,8 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     setView("chat");
   }, []);
   const onCanvasResolveConflict = useCallback(
-    (mode: "reload" | "force_overwrite") => handleResolveConflictRef.current(mode),
+    (mode: "reload" | "force_overwrite", latestChanges?: ConflictState["pendingChanges"]) =>
+      handleResolveConflictRef.current(mode, latestChanges),
     []
   );
 
@@ -582,7 +657,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
                 setContractPickerOpen(false);
                 setUploadOpen(true);
               }}
-              onSelectContract={(id, switchToChat) => void openContractInPlace(id, switchToChat)}
+              onSelectContract={(id, switchToChat) => onOpenContractGuarded(id, switchToChat)}
               composerText={composerText}
               onComposerTextChange={setComposerText}
               busyAi={busyAi}
@@ -602,7 +677,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
                 setContractPickerOpen(false);
                 setUploadOpen(true);
               }}
-              onSelectContract={(id) => { setMobileChatId(null); void openContractInPlace(id, false); }}
+              onSelectContract={(id) => { setMobileChatId(null); onOpenContractGuarded(id, false); }}
               composerText={composerText}
               onComposerTextChange={setComposerText}
               busyAi={busyAi}
@@ -674,6 +749,8 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
               onResolveConflict={onCanvasResolveConflict}
               lastPulsedClauseUid={lastPulsedUid}
               liveDiffPreview={liveDiffPreview}
+              onDirtyChange={onCanvasDirtyChange}
+              lastSavedVersionId={lastSavedVersionId}
             />
           </div>
         </div>
@@ -718,8 +795,11 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
         onClose={() => setSearchOpen(false)}
         conversations={conversations}
         contracts={contracts}
-        onSelectConversation={(conv) => void loadConversation(conv.id)}
-        onSelectContract={(id) => void openContractInPlace(id, true)}
+        onSelectConversation={(conv) => {
+          if (conv.id !== activeConvId && !confirmLeaveUnsavedDraft("切换会话")) return;
+          void loadConversation(conv.id);
+        }}
+        onSelectContract={(id) => onOpenContractGuarded(id, true)}
       />
 
       <div className={`echo-toast ${toastShow ? "show" : ""}`} role="status" aria-live="polite">

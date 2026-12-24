@@ -10,11 +10,17 @@ import { CanvasAuditDrawer } from "./CanvasAuditDrawer";
 import { CanvasFloatingAiBar } from "./CanvasFloatingAiBar";
 import { CanvasFooter } from "./CanvasFooter";
 import { CanvasPaperPages } from "./CanvasPaperPages";
-import { CanvasToolbar } from "./CanvasToolbar";
+import { CanvasToolbar, type CanvasSavePhase } from "./CanvasToolbar";
 import { useClauseDrafts } from "./useClauseDrafts";
 import type { ConflictState, ContractDetailBundle, LiveDiffPreview } from "./types";
 
 export type { ConflictState, ContractDetailBundle, LiveDiffPreview };
+
+export interface SaveEditsResult {
+  ok: boolean;
+  error?: string;
+  conflict?: boolean;
+}
 
 export interface ContractCanvasProps {
   detail: ContractDetailBundle;
@@ -26,7 +32,7 @@ export interface ContractCanvasProps {
   onSaveManualEdits: (
     changes: Array<{ clauseUid: string; body: string; richHtml?: string }>,
     baseVersionId: string
-  ) => Promise<boolean>;
+  ) => Promise<SaveEditsResult>;
   onInsertClause: (title: string, body: string) => Promise<void>;
   onExport: (format: ExportFormat) => Promise<void>;
   onSelectionAiAction: (prompt: string) => Promise<void>;
@@ -37,12 +43,43 @@ export interface ContractCanvasProps {
   busyAi: boolean;
   preferences: UserPreferences;
   conflict: ConflictState | null;
-  onResolveConflict: (mode: "reload" | "force_overwrite") => Promise<void>;
+  onResolveConflict: (
+    mode: "reload" | "force_overwrite",
+    latestChanges?: ConflictState["pendingChanges"]
+  ) => Promise<boolean>;
   lastPulsedClauseUid: string | null;
   liveDiffPreview?: LiveDiffPreview | null;
+  onDirtyChange?: (dirty: boolean, persistFailed?: boolean) => void;
+  lastSavedVersionId?: string | null;
 }
 
 const CLAUSES_PER_PAGE = 4;
+const MANUAL_ZOOM_MIN = 70;
+const NARROW_ZOOM_MIN = 30;
+const MANUAL_ZOOM_MAX = 150;
+
+function computeNextZoom(
+  mode: "fit" | "manual",
+  fitZoom: number,
+  manualZoom: number,
+  delta: -10 | 10
+): number {
+  if (mode === "fit") {
+    if (delta < 0) {
+      const floor = fitZoom <= MANUAL_ZOOM_MIN ? NARROW_ZOOM_MIN : MANUAL_ZOOM_MIN;
+      if (fitZoom <= floor) return fitZoom;
+      const stepped = Math.floor((fitZoom - 1) / 10) * 10;
+      return Math.min(fitZoom, Math.max(floor, stepped));
+    }
+    const stepped = Math.ceil((fitZoom + 1) / 10) * 10;
+    return Math.min(MANUAL_ZOOM_MAX, Math.max(fitZoom, stepped));
+  }
+  if (delta < 0) {
+    const floor = manualZoom < MANUAL_ZOOM_MIN ? NARROW_ZOOM_MIN : MANUAL_ZOOM_MIN;
+    return Math.min(manualZoom, Math.max(floor, manualZoom - 10));
+  }
+  return Math.min(MANUAL_ZOOM_MAX, manualZoom + 10);
+}
 
 export const ContractCanvas = memo(function ContractCanvas({
   detail,
@@ -65,6 +102,8 @@ export const ContractCanvas = memo(function ContractCanvas({
   onResolveConflict,
   lastPulsedClauseUid,
   liveDiffPreview = null,
+  onDirtyChange,
+  lastSavedVersionId = null,
 }: ContractCanvasProps) {
   const { contract, version, versions, auditEvents, diffs } = detail;
 
@@ -73,15 +112,24 @@ export const ContractCanvas = memo(function ContractCanvas({
   const [riskIndex, setRiskIndex] = useState(-1);
   const [focusUid, setFocusUid] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [justSavedLabel, setJustSavedLabel] = useState<string | null>(
+    lastSavedVersionId && lastSavedVersionId === version.id ? version.versionLabel : null
+  );
   const [activeEditorState, setActiveEditorState] = useState<Editor | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
-  const [zoom, setZoom] = useState(100);
+  const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
+  const [fitZoom, setFitZoom] = useState(100);
+  const [manualZoom, setManualZoom] = useState(100);
   const [currentPage, setCurrentPage] = useState(1);
   const [diffFocusIdx, setDiffFocusIdx] = useState(0);
   const [pulsedUid, setPulsedUid] = useState<string | null>(null);
   const [customFont, setCustomFont] = useState(preferences.fontFamily || "");
   const [customSize, setCustomSize] = useState(preferences.fontSize || "13.5px");
   const canvasInnerRef = useRef<HTMLElement | null>(null);
+
+  const effectiveZoom = zoomMode === "fit" ? fitZoom : manualZoom;
 
   useEffect(() => {
     setCustomFont(preferences.fontFamily || "");
@@ -103,15 +151,20 @@ export const ContractCanvas = memo(function ContractCanvas({
   useEffect(() => {
     if (lastPulsedClauseUid) {
       setPulsedUid(lastPulsedClauseUid);
+      const clauseIdx = version.clauses.findIndex((c) => c.clauseUid === lastPulsedClauseUid);
+      if (clauseIdx >= 0) {
+        setCurrentPage(Math.floor(clauseIdx / CLAUSES_PER_PAGE) + 1);
+      }
       const el = document.querySelector(`[data-clause-uid="${lastPulsedClauseUid}"]`);
       el?.scrollIntoView({ behavior: "smooth", block: "center" });
       const t = setTimeout(() => setPulsedUid(null), 2400);
       return () => clearTimeout(t);
     }
-  }, [lastPulsedClauseUid]);
+  }, [lastPulsedClauseUid, version.clauses]);
 
   const isLatestVersion = version.id === contract.currentVersionId;
-  const canEdit = isLatestVersion && !contract.submitted;
+  const isViewerOnly = detail.accessLevel === "viewer";
+  const canEdit = isLatestVersion && !contract.submitted && !isViewerOnly;
   const editMode = editing && canEdit;
   const activeEditor = editMode && !saving && activeEditorState && !activeEditorState.isDestroyed ? activeEditorState : null;
 
@@ -139,46 +192,177 @@ export const ContractCanvas = memo(function ContractCanvas({
     return null;
   }, [versions, version.id]);
 
-  const beginEdit = useCallback((uid?: string) => {
-    if (!canEdit) return;
-    setFocusUid(uid);
-    setViewMode("clean");
-    setEditMode(true);
-  }, [canEdit]);
+  const beginEdit = useCallback(
+    (uid?: string) => {
+      if (!canEdit) return;
+      setSaveError(null);
+      setJustSavedLabel(null);
+      setFocusUid(uid);
+      setViewMode("clean");
+      setEditMode(true);
+    },
+    [canEdit]
+  );
 
-  const { draftsRef, draftNotice, handleDraftChange, clearDraft } = useClauseDrafts(version, canEdit, beginEdit);
-  const exitEdit = useCallback(() => {
-    clearDraft();
-    setActiveEditorState(null);
-    setFocusUid(undefined);
-    setEditMode(false);
-    setViewMode("diff");
-  }, [clearDraft]);
+  const { draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft } = useClauseDrafts(version, canEdit, beginEdit);
+
+  const hasUnsavedDraft = editMode && hasDraft;
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedDraft, hasUnsavedDraft && draftPersistError);
+    return () => {
+      onDirtyChange?.(false, false);
+    };
+  }, [draftPersistError, hasUnsavedDraft, onDirtyChange]);
+
+  useEffect(() => {
+    if (!hasUnsavedDraft) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedDraft]);
+
+  const exitEdit = useCallback(
+    (savedLabel?: string) => {
+      clearDraft();
+      setSaveError(null);
+      setJustSavedLabel(savedLabel ?? null);
+      setActiveEditorState(null);
+      setFocusUid(undefined);
+      setEditMode(false);
+      setViewMode("diff");
+    },
+    [clearDraft]
+  );
+
+  const handleDraftChangeWithReset = useCallback(
+    (uid: string, draft: { body: string; richHtml?: string }) => {
+      setSaveError(null);
+      setJustSavedLabel(null);
+      handleDraftChange(uid, draft);
+    },
+    [handleDraftChange]
+  );
 
   const handleFocusEditor = useCallback((editor: Editor | null) => {
     setActiveEditorState((prev) => (prev === editor ? prev : editor));
   }, []);
 
-  const handleToggleEdit = async () => {
-    if (!canEdit || saving) return;
-    if (!editMode) return beginEdit();
+  const collectCurrentChanges = useCallback((): ConflictState["pendingChanges"] => {
     const changes: ConflictState["pendingChanges"] = [];
     for (const clause of version.clauses) {
       const draft = draftsRef.current[clause.clauseUid];
       if (!draft) continue;
       const original = sanitizeRichHtml(clause.richHtml || "") || plainTextToRichHtml(clause.body);
-      if (draft.body !== clause.body || draft.richHtml !== original) {
+      if (draft.body !== clause.body || (draft.richHtml ?? "") !== original) {
         changes.push({ clauseUid: clause.clauseUid, ...draft });
       }
     }
+    return changes;
+  }, [draftsRef, version.clauses]);
+
+  const handleSaveEdits = async () => {
+    if (!canEdit || saving || !editMode) return;
+    const changes = collectCurrentChanges();
     if (!changes.length) return exitEdit();
     setSaving(true);
+    setSaveError(null);
     try {
-      if (await onSaveManualEdits(changes, version.id)) exitEdit();
+      const result = await onSaveManualEdits(changes, version.id);
+      if (result.ok) {
+        exitEdit(version.versionLabel);
+      } else if (result.conflict) {
+        setSaveError("同条款版本冲突，草稿已保留，请先核对");
+      } else {
+        setSaveError(result.error || "保存失败，草稿已保留，可重试");
+      }
     } finally {
       setSaving(false);
     }
   };
+
+  const handleConflictAction = async (mode: "reload" | "force_overwrite") => {
+    if (resolvingConflict || saving) return;
+    if (mode === "reload" && hasUnsavedDraft) {
+      if (!window.confirm("采用服务端最新版本将放弃当前未保存草稿，确认继续？")) return;
+    }
+    setResolvingConflict(true);
+    try {
+      if (mode === "reload") {
+        const ok = await onResolveConflict("reload");
+        if (ok) {
+          clearDraft();
+          exitEdit();
+        }
+      } else {
+        const latestChanges = collectCurrentChanges();
+        if (!latestChanges.length) {
+          const ok = await onResolveConflict("reload");
+          if (ok) {
+            clearDraft();
+            exitEdit();
+          }
+          return;
+        }
+        const ok = await onResolveConflict("force_overwrite", latestChanges);
+        if (ok) {
+          clearDraft();
+          setEditMode(false);
+          setViewMode("diff");
+        }
+      }
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
+
+  const handleDiscardEdits = () => {
+    if (saving) return;
+    if (hasUnsavedDraft && !window.confirm("放弃本标签页未保存的条款修改？")) return;
+    exitEdit();
+  };
+
+  const handleSelectViewMode = (mode: "diff" | "clean") => {
+    if (editMode) {
+      if (hasUnsavedDraft && !window.confirm("放弃本标签页未保存的条款修改并切换视图？")) return;
+      exitEdit();
+    }
+    setViewMode(mode);
+  };
+
+  const handleSelectVersionGuarded = (versionId: string) => {
+    if (versionId === version.id) return;
+    if (hasUnsavedDraft && !window.confirm("当前有未保存的编辑草稿，切换版本将离开编辑状态，确认继续？")) return;
+    if (editMode) exitEdit();
+    onSelectVersion(versionId);
+  };
+
+  const handleRequestCloseGuarded = () => {
+    // Delegate final close confirmation to parent; never clear drafts prematurely before close completes.
+    onRequestClose();
+  };
+
+  const nextZoomOut = computeNextZoom(zoomMode, fitZoom, manualZoom, -10);
+  const nextZoomIn = computeNextZoom(zoomMode, fitZoom, manualZoom, 10);
+  const canZoomOut = nextZoomOut < effectiveZoom;
+  const canZoomIn = nextZoomIn > effectiveZoom;
+
+  const handleZoomStep = useCallback(
+    (delta: -10 | 10) => {
+      const next = computeNextZoom(zoomMode, fitZoom, manualZoom, delta);
+      if (next === effectiveZoom) return;
+      setManualZoom(next);
+      setZoomMode("manual");
+    },
+    [effectiveZoom, fitZoom, manualZoom, zoomMode]
+  );
+
+  const handleSelectFitWidth = useCallback(() => {
+    setZoomMode("fit");
+  }, []);
 
   const handleJumpDiff = (delta: number) => {
     if (changedClauseUids.length === 0) return;
@@ -209,7 +393,7 @@ export const ContractCanvas = memo(function ContractCanvas({
     setTimeout(() => setPulsedUid(null), 2400);
   };
 
-  const risks = detail.findings.filter(f => f.status === "pending" && f.riskLevel !== "ok");
+  const risks = detail.findings.filter((f) => f.status === "pending" && f.riskLevel !== "ok");
   const jumpRisk = (direction: number) => {
     const start = riskIndex < 0 && direction < 0 ? 0 : riskIndex;
     const index = (start + direction + risks.length) % risks.length;
@@ -222,6 +406,23 @@ export const ContractCanvas = memo(function ContractCanvas({
     setCurrentPage(page);
     document.getElementById(`docx-page-${page}`)?.scrollIntoView({ behavior: "smooth" });
   };
+
+  const { savePhase, statusMessage } = useMemo<{ savePhase: CanvasSavePhase; statusMessage: string }>(() => {
+    if (!canEdit) {
+      if (contract.submitted) return { savePhase: "readonly", statusMessage: "已定稿 · 只读" };
+      if (!isLatestVersion) return { savePhase: "readonly", statusMessage: "历史版本 · 只读" };
+      return { savePhase: "readonly", statusMessage: "只读权限 · 仅浏览与导出" };
+    }
+    if (saving) return { savePhase: "saving", statusMessage: "正在保存新版本…" };
+    if (saveError) return { savePhase: "save_error", statusMessage: `保存失败：${saveError}（可重试）` };
+    if (editMode) {
+      if (draftNotice) return { savePhase: "dirty_local", statusMessage: draftNotice };
+      return { savePhase: "clean", statusMessage: "编辑中 · 尚未修改" };
+    }
+    if (justSavedLabel) return { savePhase: "saved", statusMessage: `已保存版本 ${version.versionLabel}` };
+    if (needsReview) return { savePhase: "clean", statusMessage: `当前 ${version.versionLabel} · 待复审` };
+    return { savePhase: "clean", statusMessage: "无待处理风险" };
+  }, [canEdit, contract.submitted, draftNotice, editMode, isLatestVersion, justSavedLabel, needsReview, saveError, saving, version.versionLabel]);
 
   return (
     <aside
@@ -237,68 +438,59 @@ export const ContractCanvas = memo(function ContractCanvas({
         prevVersionLabel={prevVersionLabel}
         expanded={expanded}
         canEdit={canEdit}
+        isLatestVersion={isLatestVersion}
+        isViewerOnly={isViewerOnly}
         editMode={editMode}
         saving={saving}
+        busyAi={busyAi}
+        needsReview={needsReview}
+        risks={risks}
+        riskIndex={riskIndex}
         viewMode={viewMode}
         auditOpen={auditOpen}
         activeEditor={activeEditor}
         customFont={customFont}
         customSize={customSize}
+        savePhase={savePhase}
+        statusMessage={statusMessage}
+        hasUnsavedDraft={hasUnsavedDraft}
+        analysisTrigger={<ContractAnalysisDrawer version={version} onJump={handleJumpToClause} />}
         onToggleExpand={onToggleExpand}
-        onRequestClose={onRequestClose}
+        onRequestClose={handleRequestCloseGuarded}
         onRequestFinalize={onRequestFinalize}
         onExport={onExport}
-        onSelectViewMode={(mode) => {
-          if (mode === "diff" && editMode) {
-            if (draftNotice && !window.confirm("放弃本标签页未保存的条款修改？")) return;
-            exitEdit();
-          }
-          setViewMode(mode);
-        }}
-        onToggleEdit={() => void handleToggleEdit()}
-        onSelectVersion={onSelectVersion}
+        onSelectViewMode={handleSelectViewMode}
+        onEnterEdit={() => beginEdit()}
+        onSaveEdits={() => void handleSaveEdits()}
+        onDiscardEdits={handleDiscardEdits}
+        onSelectVersion={handleSelectVersionGuarded}
         onToggleAudit={() => setAuditOpen((v) => !v)}
         onCustomFontChange={setCustomFont}
         onCustomSizeChange={setCustomSize}
+        onTriggerReview={() => void onSelectionAiAction("请帮我按 Playbook 红线审查这份合同")}
+        onJumpRisk={jumpRisk}
       />
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#e2e7ec] bg-white px-4 py-2 text-xs text-[#4e565f]">
-        {editMode ? (
-          <>
-            <span role="status">{draftNotice || "编辑中"}</span>
-            <button disabled={saving} className="hover:underline" onClick={() => {
-              if (!draftNotice || window.confirm("放弃未保存的修改？")) exitEdit();
-            }}>放弃修改</button>
-          </>
-        ) : (
-          <>
-            <ContractAnalysisDrawer version={version} onJump={handleJumpToClause} />
-            {needsReview && <button disabled={busyAi} className="text-[#007d51] hover:underline disabled:opacity-50"
-              onClick={() => void onSelectionAiAction("请帮我按 Playbook 红线审查这份合同")}>
-              {contract.reviewedVersionId || contract.hasUnconfirmedEdits ? "待复审 · 重新审查" : "开始审查"}
-            </button>}
-            {risks.length > 0 ? (
-              <>
-                <button className="hover:text-[#007d51]" onClick={() => jumpRisk(-1)}>上一风险</button>
-                <span className="tabular-nums">{risks[riskIndex] ? riskIndex + 1 + " / " : "待处理 "}{risks.length}</span>
-                <button className="hover:text-[#007d51]" onClick={() => jumpRisk(1)}>下一风险</button>
-                {risks[riskIndex] && <span role="status" className="w-full text-[#9a6700]">{risks[riskIndex].reason}</span>}
-              </>
-            ) : !needsReview && <span>{contract.submitted ? "已定稿" : isLatestVersion ? "无待处理风险" : "历史版本"}</span>}
-          </>
-        )}
-      </div>
 
       {!isLatestVersion && (
         <div className="px-3 py-[7px] bg-[#f3f9f6] border-b border-[#007d51]/[0.18] flex items-center justify-between gap-2 text-[12px] text-[#007d51] shrink-0">
           <span>正在查看历史快照 {version.versionLabel}（只读预览）</span>
           <button
             type="button"
-            onClick={() => onSelectVersion(contract.currentVersionId)}
+            onClick={() => handleSelectVersionGuarded(contract.currentVersionId)}
             className="font-medium underline cursor-pointer"
           >
             返回当前修订稿
           </button>
+        </div>
+      )}
+
+      {isLatestVersion && isViewerOnly && !contract.submitted && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-3 py-[7px] bg-[#f8fafc] border-b border-[#e2e8f0] flex items-center justify-between gap-2 text-[12px] text-[#475569] shrink-0"
+        >
+          <span>只读权限 · 仅浏览与导出</span>
         </div>
       )}
 
@@ -314,17 +506,19 @@ export const ContractCanvas = memo(function ContractCanvas({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void onResolveConflict("reload")}
-              className="px-2 py-1 rounded bg-white border border-[#fca5a5] text-[#991b1b] hover:bg-[#fee2e2] cursor-pointer"
+              disabled={resolvingConflict || saving}
+              onClick={() => void handleConflictAction("reload")}
+              className="disabled:opacity-50 disabled:cursor-not-allowed px-2 py-1 rounded bg-white border border-[#fca5a5] text-[#991b1b] hover:bg-[#fee2e2] cursor-pointer"
             >
               采用服务端最新 ({conflict.latestVersion.versionLabel})
             </button>
             <button
               type="button"
-              onClick={() => void onResolveConflict("force_overwrite")}
-              className="px-2 py-1 rounded bg-[#b91c1c] text-white hover:bg-[#991b1b] cursor-pointer"
+              disabled={resolvingConflict || saving}
+              onClick={() => void handleConflictAction("force_overwrite")}
+              className="disabled:opacity-50 disabled:cursor-not-allowed px-2 py-1 rounded bg-[#b91c1c] text-white hover:bg-[#991b1b] cursor-pointer"
             >
-              强制应用我的修改
+              {resolvingConflict ? "处理中…" : "强制应用我的修改"}
             </button>
           </div>
         </div>
@@ -335,7 +529,7 @@ export const ContractCanvas = memo(function ContractCanvas({
         version={version}
         pages={pages}
         currentPage={currentPage}
-        zoom={zoom}
+        zoom={effectiveZoom}
         customFont={customFont}
         customSize={customSize}
         preferences={preferences}
@@ -353,10 +547,12 @@ export const ContractCanvas = memo(function ContractCanvas({
         draftsRef={draftsRef}
         focusUid={focusUid}
         onBeginEdit={beginEdit}
-        onDraftChange={handleDraftChange}
+        onDraftChange={handleDraftChangeWithReset}
         onFocusEditor={handleFocusEditor}
         onSelectionAiAction={expanded ? onSendFloatingAi : onSelectionAiAction}
         onInsertClause={onInsertClause}
+        onFitZoomChange={setFitZoom}
+        onVisiblePageChange={setCurrentPage}
       />
 
       <CanvasFooter
@@ -364,10 +560,14 @@ export const ContractCanvas = memo(function ContractCanvas({
         diffFocusIdx={diffFocusIdx}
         currentPage={currentPage}
         totalPages={pages.length}
-        zoom={zoom}
+        zoom={effectiveZoom}
+        zoomMode={zoomMode}
+        canZoomOut={canZoomOut}
+        canZoomIn={canZoomIn}
         onJumpDiff={handleJumpDiff}
         onSelectPage={handleSelectPage}
-        onZoomChange={setZoom}
+        onZoomStep={handleZoomStep}
+        onSelectFitWidth={handleSelectFitWidth}
       />
 
       <CanvasFloatingAiBar

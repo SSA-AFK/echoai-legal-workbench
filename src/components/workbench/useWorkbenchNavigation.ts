@@ -13,9 +13,10 @@ export interface WorkbenchServices {
   setConversations: Dispatch<SetStateAction<ConversationRecord[]>>;
   fetchBootstrap: () => Promise<Awaited<ReturnType<typeof apiClient.getBootstrap>> | null>;
   showToast: (message: string) => void;
+  confirmLeave?: (actionLabel: string) => boolean;
 }
 
-export function useWorkbenchNavigation({ contracts, conversations, setConversations, fetchBootstrap, showToast }: WorkbenchServices) {
+export function useWorkbenchNavigation({ contracts, conversations, setConversations, fetchBootstrap, showToast, confirmLeave }: WorkbenchServices) {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<MainView>("home");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -46,16 +47,18 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
   }, [activeDetail]);
 
   const loadContractDetail = useCallback(
-    async (contractId: string, versionId?: string, expectedContractId?: string) => {
+    async (contractId: string, versionId?: string, expectedContractId?: string): Promise<boolean> => {
       const seq = navRequestSeqRef.current;
       try {
         const data = await apiClient.getContractDetail(contractId, versionId);
-        if (navRequestSeqRef.current !== seq) return;
-        if (expectedContractId && navSnapshotRef.current.contractId !== expectedContractId) return;
+        if (navRequestSeqRef.current !== seq) return false;
+        if (expectedContractId && navSnapshotRef.current.contractId !== expectedContractId) return false;
         setActiveDetail(data);
         setConflict(null);
+        return true;
       } catch {
         showToast("合同详情加载失败，请重试");
+        return false;
       }
     },
     [showToast]
@@ -148,15 +151,22 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
     );
   }, [loading, view, activeConvId, activeDetail?.contract.id]);
 
+  const confirmLeaveRef = useRef(confirmLeave);
+  confirmLeaveRef.current = confirmLeave;
+
   useEffect(() => {
     const onPopState = () => {
       if (!navRestoredRef.current) return;
-      const seq = ++navRequestSeqRef.current;
+      const current = navSnapshotRef.current;
       const target = readUrlNavState();
+      const desiredContractId = target.view === "home" || target.view === "chat" ? target.contractId : null;
+      if (desiredContractId !== current.contractId && confirmLeaveRef.current && !confirmLeaveRef.current("切换页面")) {
+        writeNavState(current, "replace");
+        return;
+      }
+      const seq = ++navRequestSeqRef.current;
 
       void (async () => {
-        const current = navSnapshotRef.current;
-        const desiredContractId = target.view === "home" || target.view === "chat" ? target.contractId : null;
         const needConvFetch = Boolean(target.view === "chat" && target.convId && target.convId !== current.convId);
         const needDetailFetch = Boolean(desiredContractId && current.contractId !== desiredContractId);
 
