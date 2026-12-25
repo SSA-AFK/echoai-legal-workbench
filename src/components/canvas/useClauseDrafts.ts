@@ -7,6 +7,7 @@ import { plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text
 export function useClauseDrafts(version: ContractVersionRecord, editable: boolean, restore: () => void) {
   const key = "echoai:draft:" + sessionStorage.getItem("echoai.uid") + ":" + version.contractId + ":" + version.id;
   const draftsRef = useRef<Record<string, ClauseDraft>>({});
+  const [fields, setFields] = useState<Record<string, string>>({});
   const [draftNotice, setNotice] = useState("");
   const [hasDraft, setHasDraft] = useState(false);
   const [draftPersistError, setDraftPersistError] = useState(false);
@@ -29,6 +30,7 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
   useEffect(() => {
     if (!editable) {
       draftsRef.current = {};
+      setFields({});
       setHasDraft(false);
       setDraftPersistError(false);
       setNotice("");
@@ -37,7 +39,10 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
     try {
       const raw = sessionStorage.getItem(key);
       if (!raw) return;
-      const values = JSON.parse(raw);
+      const saved = JSON.parse(raw);
+      const values = saved.clauseDrafts ?? saved;
+      const restoredFields = saved.fieldDrafts ?? {};
+      if (Object.values(restoredFields).some(value => typeof value !== "string")) throw new Error("文档草稿格式无效");
       const drafts: Record<string, ClauseDraft> = {};
       for (const { clauseUid } of version.clauses) {
         if (!Object.hasOwn(values, clauseUid)) continue;
@@ -45,7 +50,8 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
         if (typeof draft?.body !== "string" || typeof draft.richHtml !== "string") throw new Error("草稿格式无效");
         drafts[clauseUid] = { body: draft.body, richHtml: sanitizeRichHtml(draft.richHtml) };
       }
-      if (Object.keys(drafts).length && computeHasChanges(drafts)) {
+      if (Object.keys(restoredFields).length || computeHasChanges(drafts)) {
+        setFields(restoredFields);
         draftsRef.current = drafts;
         setHasDraft(true);
         restore();
@@ -56,10 +62,9 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
     }
   }, [computeHasChanges, editable, key, restore, version.clauses]);
 
-  const handleDraftChange = useCallback(
-    (uid: string, draft: ClauseDraft) => {
-      draftsRef.current[uid] = draft;
-      const changed = computeHasChanges(draftsRef.current);
+  const persistDraft = useCallback(
+    (fieldDrafts: Record<string, string>) => {
+      const changed = Object.keys(fieldDrafts).length > 0 || computeHasChanges(draftsRef.current);
       setHasDraft(changed);
       if (!changed) {
         try {
@@ -72,7 +77,7 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
         return;
       }
       try {
-        sessionStorage.setItem(key, JSON.stringify(draftsRef.current));
+        sessionStorage.setItem(key, JSON.stringify({ clauseDrafts: draftsRef.current, fieldDrafts }));
         setDraftPersistError(false);
         setNotice("未保存 · 本地草稿已暂存");
       } catch {
@@ -83,7 +88,21 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
     [computeHasChanges, key]
   );
 
+  const handleDraftChange = useCallback((uid: string, draft: ClauseDraft) => {
+    draftsRef.current[uid] = draft;
+    persistDraft(fields);
+  }, [fields, persistDraft]);
+
+  const changeField = useCallback((field: string, value: string, original: string) => {
+    const next = { ...fields };
+    if (value === original) delete next[field];
+    else next[field] = value;
+    setFields(next);
+    persistDraft(next);
+  }, [fields, persistDraft]);
+
   const clearDraft = useCallback(() => {
+    setFields({});
     draftsRef.current = {};
     setHasDraft(false);
     setDraftPersistError(false);
@@ -95,5 +114,5 @@ export function useClauseDrafts(version: ContractVersionRecord, editable: boolea
     }
   }, [key]);
 
-  return { draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft };
+  return { fields, changeField, draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft };
 }

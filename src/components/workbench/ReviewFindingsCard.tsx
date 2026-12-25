@@ -110,7 +110,7 @@ export function ReviewFindingsCard({
                   {f.suggestion && (
                     <button
                       type="button"
-                      disabled={Boolean(applyingFindingId)}
+                      disabled={Boolean(applyingFindingId) || !f.excerptGrounded}
                       onClick={() => onPreviewFinding(f)}
                       className={`h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
                         isPreviewing
@@ -119,7 +119,7 @@ export function ReviewFindingsCard({
                       }`}
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>{isPreviewing ? "取消预览" : "右侧预览（红删绿增）"}</span>
+                      <span>{isPreviewing ? "定位修订" : "在 Word 中逐处审阅"}</span>
                     </button>
                   )}
                   <button

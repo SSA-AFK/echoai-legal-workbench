@@ -4,8 +4,9 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "
 import type { Editor } from "@tiptap/react";
 import { AlertTriangle } from "lucide-react";
 import { plainTextToRichHtml, sanitizeRichHtml } from "@/lib/documents/rich-text";
-import type { ClauseDiffResult, ContractClause, ExportFormat, UserPreferences } from "@/lib/types";
+import type { ClauseDiffResult, ContractClause, ExportFormat, ReviewExportDraft, UserPreferences } from "@/lib/types";
 import { ContractAnalysisDrawer } from "./ContractAnalysisDrawer";
+import { WordEditor } from "./WordEditor";
 import { CanvasAuditDrawer } from "./CanvasAuditDrawer";
 import { CanvasFloatingAiBar } from "./CanvasFloatingAiBar";
 import { CanvasFooter } from "./CanvasFooter";
@@ -30,11 +31,14 @@ export interface ContractCanvasProps {
   onRequestFinalize: () => void;
   onSelectVersion: (versionId: string) => void;
   onSaveManualEdits: (
-    changes: Array<{ clauseUid: string; body: string; richHtml?: string }>,
+    changes: import("@/lib/types").ManualChange[],
     baseVersionId: string
   ) => Promise<SaveEditsResult>;
+  reviewRequest?: { id: string; findingId?: string };
+  onReviewClosed: () => void;
+  onWordSaved: (versionId: string, message?: string) => Promise<boolean>;
   onInsertClause: (title: string, body: string) => Promise<void>;
-  onExport: (format: ExportFormat) => Promise<void>;
+  onExport: (format: ExportFormat, draft?: ReviewExportDraft) => Promise<void>;
   onSelectionAiAction: (prompt: string) => Promise<void>;
   onSendFloatingAi: (text: string) => Promise<void>;
   floatingReply: string | null;
@@ -89,6 +93,7 @@ export const ContractCanvas = memo(function ContractCanvas({
   onRequestFinalize,
   onSelectVersion,
   onSaveManualEdits,
+  onWordSaved, reviewRequest, onReviewClosed,
   onInsertClause,
   onExport,
   onSelectionAiAction,
@@ -108,6 +113,9 @@ export const ContractCanvas = memo(function ContractCanvas({
   const { contract, version, versions, auditEvents, diffs } = detail;
 
   const [viewMode, setViewMode] = useState<"diff" | "clean">("diff");
+  const [wordMode, setWordMode] = useState(true);
+  const reviewDraft = useRef<ReviewExportDraft | undefined>(undefined);
+  const [wordDirty, setWordDirty] = useState(false);
   const [editing, setEditMode] = useState(false);
   const [riskIndex, setRiskIndex] = useState(-1);
   const [focusUid, setFocusUid] = useState<string>();
@@ -135,18 +143,6 @@ export const ContractCanvas = memo(function ContractCanvas({
     setCustomFont(preferences.fontFamily || "");
     setCustomSize(preferences.fontSize || "13.5px");
   }, [preferences.fontFamily, preferences.fontSize]);
-
-  useEffect(() => {
-    if (liveDiffPreview?.clauseUid) {
-      setViewMode("diff");
-      const clauseIdx = version.clauses.findIndex((c) => c.clauseUid === liveDiffPreview.clauseUid);
-      if (clauseIdx >= 0) {
-        setCurrentPage(Math.floor(clauseIdx / CLAUSES_PER_PAGE) + 1);
-      }
-      const el = document.querySelector(`[data-clause-uid="${liveDiffPreview.clauseUid}"]`);
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }, [liveDiffPreview?.clauseUid, version.clauses]);
 
   useEffect(() => {
     if (lastPulsedClauseUid) {
@@ -197,6 +193,7 @@ export const ContractCanvas = memo(function ContractCanvas({
       if (!canEdit) return;
       setSaveError(null);
       setJustSavedLabel(null);
+      setWordMode(false);
       setFocusUid(uid);
       setViewMode("clean");
       setEditMode(true);
@@ -204,16 +201,35 @@ export const ContractCanvas = memo(function ContractCanvas({
     [canEdit]
   );
 
-  const { draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft } = useClauseDrafts(version, canEdit, beginEdit);
-
-  const hasUnsavedDraft = editMode && hasDraft;
+  const { fields, changeField, draftsRef, draftNotice, hasDraft, draftPersistError, handleDraftChange, clearDraft } = useClauseDrafts(version, canEdit, beginEdit);
 
   useEffect(() => {
-    onDirtyChange?.(hasUnsavedDraft, hasUnsavedDraft && draftPersistError);
+    if (reviewRequest?.id !== contract.id || wordDirty || hasDraft) return;
+    setEditMode(false);
+    setWordMode(true);
+  }, [reviewRequest, contract.id, wordDirty, hasDraft]);
+
+  const hasUnsavedDraft = wordDirty || (editMode && hasDraft);
+  const leaveWord = () => {
+    if (wordDirty && !window.confirm("放弃尚未保存的整篇修改并切换视图？")) return false;
+    setWordDirty(false);
+    onReviewClosed();
+    setWordMode(false);
+    return true;
+  };
+  const openWord = () => {
+    if (saving || wordMode) return;
+    if (hasDraft && !window.confirm("放弃尚未保存的条款草稿并打开整篇文档？")) return;
+    if (editMode) exitEdit();
+    setWordMode(true);
+  };
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedDraft, wordDirty || (hasUnsavedDraft && draftPersistError));
     return () => {
       onDirtyChange?.(false, false);
     };
-  }, [draftPersistError, hasUnsavedDraft, onDirtyChange]);
+  }, [draftPersistError, hasUnsavedDraft, onDirtyChange, wordDirty]);
 
   useEffect(() => {
     if (!hasUnsavedDraft) return;
@@ -261,13 +277,14 @@ export const ContractCanvas = memo(function ContractCanvas({
         changes.push({ clauseUid: clause.clauseUid, ...draft });
       }
     }
+    for (const [field, body] of Object.entries(fields)) changes.push({ field, body });
     return changes;
-  }, [draftsRef, version.clauses]);
+  }, [draftsRef, fields, version.clauses]);
 
   const handleSaveEdits = async () => {
     if (!canEdit || saving || !editMode) return;
     const changes = collectCurrentChanges();
-    if (!changes.length) return exitEdit();
+    if (!changes.length) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -326,6 +343,7 @@ export const ContractCanvas = memo(function ContractCanvas({
   };
 
   const handleSelectViewMode = (mode: "diff" | "clean") => {
+    if (wordMode && !leaveWord()) return;
     if (editMode) {
       if (hasUnsavedDraft && !window.confirm("放弃本标签页未保存的条款修改并切换视图？")) return;
       exitEdit();
@@ -341,7 +359,11 @@ export const ContractCanvas = memo(function ContractCanvas({
   };
 
   const handleRequestCloseGuarded = () => {
-    // Delegate final close confirmation to parent; never clear drafts prematurely before close completes.
+    if (wordDirty && contract.hasUnconfirmedEdits) {
+      if (!window.confirm("整篇修改尚未保存，确定放弃并继续关闭？")) return;
+      setWordDirty(false);
+      setWordMode(false);
+    }
     onRequestClose();
   };
 
@@ -379,6 +401,7 @@ export const ContractCanvas = memo(function ContractCanvas({
   };
 
   const handleJumpToClause = (uid: string) => {
+    if (wordMode && !leaveWord()) return;
     setAuditOpen(false);
     if (!editMode) setViewMode("diff");
     setPulsedUid(uid);
@@ -427,6 +450,12 @@ export const ContractCanvas = memo(function ContractCanvas({
   return (
     <aside
       ref={canvasInnerRef}
+      onKeyDown={(event) => {
+        if (editMode && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          if (!event.repeat && hasUnsavedDraft && !conflict) void handleSaveEdits();
+        }
+      }}
       className="relative flex flex-col h-full bg-[#f4f6f8] min-w-0 select-text overflow-hidden"
     >
       <CanvasToolbar
@@ -458,9 +487,11 @@ export const ContractCanvas = memo(function ContractCanvas({
         onToggleExpand={onToggleExpand}
         onRequestClose={handleRequestCloseGuarded}
         onRequestFinalize={onRequestFinalize}
-        onExport={onExport}
+        onExport={format => onExport(format, wordMode && format === "docx-redline" ? reviewDraft.current : undefined)}
         onSelectViewMode={handleSelectViewMode}
-        onEnterEdit={() => beginEdit()}
+        wordMode={wordMode}
+        onOpenWord={openWord}
+        onEnterEdit={() => { if (!wordMode || leaveWord()) beginEdit(); }}
         onSaveEdits={() => void handleSaveEdits()}
         onDiscardEdits={handleDiscardEdits}
         onSelectVersion={handleSelectVersionGuarded}
@@ -524,11 +555,17 @@ export const ContractCanvas = memo(function ContractCanvas({
         </div>
       )}
 
+      {wordMode ? (
+        <WordEditor reviewDraft={reviewDraft} onExport={() => onExport("docx-redline", reviewDraft.current)} contractId={contract.id} versionId={version.id} title={contract.title}
+          detail={detail} request={reviewRequest?.id === contract.id ? reviewRequest : undefined}
+          onReviewClosed={onReviewClosed} name={preferences.name} editable={canEdit} onDirty={setWordDirty} onSaved={onWordSaved} />
+      ) : <>
       <CanvasPaperPages
         contract={contract}
         version={version}
         pages={pages}
-        currentPage={currentPage}
+        hasUnsavedDraft={hasUnsavedDraft}
+        fitWidth={zoomMode === "fit"}
         zoom={effectiveZoom}
         customFont={customFont}
         customSize={customSize}
@@ -544,6 +581,11 @@ export const ContractCanvas = memo(function ContractCanvas({
         diffFocusIdx={diffFocusIdx}
         pulsedUid={pulsedUid}
         liveDiffPreview={liveDiffPreview}
+        fields={fields}
+        onFieldChange={(field, value, original) => {
+          setSaveError(null);
+          changeField(field, value, original);
+        }}
         draftsRef={draftsRef}
         focusUid={focusUid}
         onBeginEdit={beginEdit}
@@ -569,6 +611,8 @@ export const ContractCanvas = memo(function ContractCanvas({
         onZoomStep={handleZoomStep}
         onSelectFitWidth={handleSelectFitWidth}
       />
+
+      </>}
 
       <CanvasFloatingAiBar
         containerRef={canvasInnerRef}

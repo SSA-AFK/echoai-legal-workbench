@@ -22,7 +22,6 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [activeDetail, setActiveDetail] = useState<ContractDetailBundle | null>(null);
-  const [canvasVisible, setCanvasVisible] = useState(false);
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [contractPickerOpen, setContractPickerOpen] = useState(false);
@@ -37,14 +36,11 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
     contractId: activeDetail?.contract.id ?? null,
   };
 
-  useEffect(() => {
-    if (activeDetail) {
-      const raf = requestAnimationFrame(() => setCanvasVisible(true));
-      return () => cancelAnimationFrame(raf);
-    } else {
-      setCanvasVisible(false);
-    }
-  }, [activeDetail]);
+  const openDetail = useCallback((detail: ContractDetailBundle | null) => {
+    setActiveDetail(detail);
+    setCanvasExpanded(false);
+    setConflict(null);
+  }, []);
 
   const loadContractDetail = useCallback(
     async (contractId: string, versionId?: string, expectedContractId?: string): Promise<boolean> => {
@@ -53,39 +49,43 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
         const data = await apiClient.getContractDetail(contractId, versionId);
         if (navRequestSeqRef.current !== seq) return false;
         if (expectedContractId && navSnapshotRef.current.contractId !== expectedContractId) return false;
-        setActiveDetail(data);
-        setConflict(null);
+        if (navSnapshotRef.current.contractId !== contractId) {
+          openDetail(data);
+        } else {
+          setActiveDetail(data);
+          setConflict(null);
+        }
         return true;
       } catch {
         showToast("合同详情加载失败，请重试");
         return false;
       }
     },
-    [showToast]
+    [openDetail, showToast]
   );
 
   const loadConversation = useCallback(
-    async (convId: string): Promise<string | null> => {
+    async (convId: string, knownContractId?: string | null): Promise<string | null> => {
       const seq = ++navRequestSeqRef.current;
       try {
-        const data = await apiClient.getConversation(convId);
+        const [data, prefetched] = await Promise.all([
+          apiClient.getConversation(convId),
+          knownContractId ? apiClient.getContractDetail(knownContractId).catch(() => null) : null,
+        ]);
         if (navRequestSeqRef.current !== seq) return null;
+        const contractId = data.conversation?.contractId;
         let detailData: ContractDetailBundle | null = null;
-        if (data.conversation?.contractId) {
-          try {
-            detailData = await apiClient.getContractDetail(data.conversation.contractId);
-            if (navRequestSeqRef.current !== seq) return null;
-          } catch {
-            if (navRequestSeqRef.current !== seq) return null;
-            showToast("关联的合同详情加载失败，已清空右侧画布");
-          }
+        if (contractId) {
+          detailData = knownContractId === contractId
+            ? prefetched
+            : await apiClient.getContractDetail(contractId).catch(() => null);
+          if (navRequestSeqRef.current !== seq) return null;
+          if (!detailData) showToast("关联的合同详情加载失败，已清空右侧画布");
         }
         setActiveConvId(convId);
         setMessages(data.messages || []);
-        setActiveDetail(detailData);
+        openDetail(detailData);
         navSnapshotRef.current = { view: "chat", convId, contractId: detailData?.contract.id ?? null };
-        if (!detailData) setCanvasExpanded(false);
-        setConflict(null);
         setView("chat");
         return detailData?.contract.id ?? null;
       } catch {
@@ -94,7 +94,7 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
         return null;
       }
     },
-    [showToast]
+    [openDetail, showToast]
   );
 
   useEffect(() => {
@@ -107,7 +107,7 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
       const availableConvs = new Set((data?.conversations || []).map((c) => c.id));
 
       if (savedNav.view === "chat" && savedNav.convId && availableConvs.has(savedNav.convId)) {
-        const loadedContractId = await loadConversation(savedNav.convId);
+        const loadedContractId = await loadConversation(savedNav.convId, data?.conversations.find(c => c.id === savedNav.convId)?.contractId);
         if (
           !cancelled &&
           savedNav.contractId &&
@@ -243,13 +243,11 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
 
         if (nextDetail !== undefined) {
           if (nextDetail === null) {
-            setCanvasVisible(false);
             setActiveDetail(null);
             setCanvasExpanded(false);
             setConflict(null);
           } else {
-            setActiveDetail(nextDetail);
-            setConflict(null);
+            openDetail(nextDetail);
           }
         }
         if (targetView !== "home" && targetView !== "chat") {
@@ -264,7 +262,7 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
 
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [openDetail]);
 
   const openContractInPlace = async (contractId: string, switchToChat = false) => {
     setContractPickerOpen(false);
@@ -293,16 +291,13 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
       if (!detailRes.ok) showToast("加载合同详情失败");
 
       if (convRes.ok && convRes.data) {
-        setActiveDetail(detailData);
+        openDetail(detailData);
         navSnapshotRef.current = { view: "chat", convId: existing.id, contractId: detailData?.contract.id ?? null };
-        if (!detailData) setCanvasExpanded(false);
-        setConflict(null);
         setActiveConvId(existing.id);
         setMessages(convRes.data.messages || []);
         setView("chat");
       } else if (detailData) {
-        setActiveDetail(detailData);
-        setConflict(null);
+        openDetail(detailData);
       }
       return;
     }
@@ -324,25 +319,22 @@ export function useWorkbenchNavigation({ contracts, conversations, setConversati
       });
       if (navRequestSeqRef.current !== seq) return;
       setConversations((prev) => [created.conversation, ...prev.filter((item) => item.id !== created.conversation.id)]);
-      setActiveDetail(detailData);
+      openDetail(detailData);
       navSnapshotRef.current = { view: "chat", convId: created.conversation.id, contractId: detailData?.contract.id ?? null };
-      if (!detailData) setCanvasExpanded(false);
-      setConflict(null);
       setActiveConvId(created.conversation.id);
       setMessages([]);
       setView("chat");
     } catch {
       if (navRequestSeqRef.current !== seq) return;
       if (detailData) {
-        setActiveDetail(detailData);
-        setConflict(null);
+        openDetail(detailData);
       }
     }
   };
 
   return {
     loading, view, setView, activeConvId, setActiveConvId, messages, setMessages,
-    activeDetail, setActiveDetail, canvasVisible, setCanvasVisible, canvasExpanded, setCanvasExpanded,
+    activeDetail, setActiveDetail, canvasExpanded, setCanvasExpanded,
     conflict, setConflict, contractPickerOpen, setContractPickerOpen, navRequestSeqRef, navSnapshotRef,
     loadContractDetail, loadConversation, openContractInPlace,
   };

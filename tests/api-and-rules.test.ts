@@ -1366,3 +1366,173 @@ test("legacy SQLite workspaces auto-migrate access_rights.access_level and kb_li
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Word review groups replacements, preserves runs and applies only selected edits", async () => {
+  const { Document, Packer, Paragraph, TextRun } = await import("docx");
+  const { default: JSZip } = await import("jszip");
+  const { extractRawText } = await import("mammoth");
+  const { POST: upload } = await import("../src/app/api/contracts/route");
+  const { POST: review } = await import("../src/app/api/contracts/[id]/review/route");
+  const { GET, PATCH } = await import("../src/app/api/contracts/[id]/findings/[findingId]/route");
+  const { GET: download } = await import("../src/app/api/contracts/[id]/document/route");
+  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph("第一条 争议解决"),
+    new Paragraph({ children: [new TextRun({ text: "向乙方住所地法院起诉。", bold: true })] }),
+    new Paragraph("由乙方所在地法院管辖。"),
+  ] }] }));
+  const form = new FormData();
+  form.set("category", "saas");
+  form.set("stance", "甲方");
+  form.set("file", new File([new Uint8Array(bytes)], "服务协议.docx"));
+  const uploaded = await upload(new Request("http://localhost/api/contracts", { method: "POST", headers: { cookie }, body: form }));
+  assert.equal(uploaded.status, 201);
+  const { contract, version } = await uploaded.json();
+  const id = contract.id;
+  const data = await (await review(request("POST", {}), context(id))).json();
+  const finding = data.findings.find((f: { ruleId: string }) => f.ruleId === "SAAS-JUR-A");
+  assert.ok(finding);
+  const ctx = { params: Promise.resolve({ id, findingId: finding.id }) };
+  const get = (v: string) => request("GET", undefined, "http://localhost/api?versionId=" + v);
+  const markup = await GET(get(version.id), ctx);
+  assert.equal(markup.status, 200);
+  const xml = async (buffer: ArrayBuffer) => (await JSZip.loadAsync(buffer)).file("word/document.xml")!.async("string");
+  const preview = await xml(await markup.arrayBuffer());
+  assert.equal(preview.match(/<w:ins /g)?.length, 2);
+  assert.equal(preview.match(/<w:del /g)?.length, 2);
+  const decide = (choices: string) => PATCH(request("PATCH", { choices, expectedSuggestion: finding.suggestion,
+    status: "accepted", applySuggestion: true, baseVersionId: version.id }), ctx);
+  assert.equal((await decide("a")).status, 422);
+  const response = await decide("ar");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.findings.find((f: { ruleId: string }) => f.ruleId === finding.ruleId).status, "pending");
+  assert.equal((await decide("aa")).status, 409);
+  const saved = await (await download(get(result.version.id), context(id))).arrayBuffer();
+  const text = (await extractRawText({ buffer: Buffer.from(saved) })).value;
+  assert.match(text, /向甲方住所地法院起诉。/);
+  assert.match(text, /由乙方所在地法院管辖。/);
+  assert.match(await xml(saved), /<w:b\s*\/>/);
+  assert.doesNotMatch(await xml(saved), /<w:(ins|del) /);
+});
+
+test("Word review resolves repeated identical headings and joins only the selected paragraphs", async () => {
+  const { Document, Packer, Paragraph, TextRun } = await import("docx");
+  const { extractRawText } = await import("mammoth");
+  const { reviewDocx } = await import("../src/lib/documents/review-docx");
+  const { parseClauses } = await import("../src/lib/documents/parser");
+  const lines = ["第一条 服务", "原有", "中间", "尾部", "第一条 服务", "原有", "中间", "尾部"];
+  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: lines.map(text =>
+    new Paragraph({ children: [new TextRun({ text, bold: text === "尾部" })] })) }] }));
+  const read = async (buffer: Buffer) => (await extractRawText({ buffer })).value.trim();
+  const clauses = parseClauses(await read(bytes));
+  const anchor = { clauses, clauseUid: clauses[1].clauseUid };
+  const render = (after: string, choices: string) => reviewDocx(bytes, clauses[1].body, after, choices, true, anchor);
+  assert.equal(await read(await render("改后尾部", "r")), lines.join("\n\n"));
+  assert.equal(await read(await render("改后尾部", "a")), [...lines.slice(0, 5), "改后尾部"].join("\n\n"));
+  assert.equal(await read(await render("原有中间尾部", "ar")), [...lines.slice(0, 5), "原有中间", "尾部"].join("\n\n"));
+  const split = await render("原有\n\n中间\n\n尾部\n\n新增一段\n\n再加一段", "a");
+  assert.equal(await read(split), [...lines, "新增一段", "再加一段"].join("\n\n"));
+  await assert.rejects(reviewDocx(bytes, clauses[1].body, "改后尾部", "a", true,
+    { clauses: [clauses[1]], clauseUid: clauses[1].clauseUid }), /位置不一致/);
+});
+
+test("Word review removes soft breaks across runs without leaving paragraph markers", async () => {
+  const { Document, Packer, Paragraph, TextRun } = await import("docx");
+  const { default: JSZip } = await import("jszip");
+  const { reviewDocx } = await import("../src/lib/documents/review-docx");
+  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph({ children: [new TextRun("前文"), new TextRun({ text: "后文", break: 1, bold: true })] }),
+  ] }] }));
+  const render = async (choice: string) => {
+    const zip = await JSZip.loadAsync(await reviewDocx(bytes, "前文\n后文", "前文后文", choice));
+    return zip.file("word/document.xml")!.async("string");
+  };
+  assert.match(await render("p"), /<w:delText[^>]*>¶/);
+  assert.match(await render("r"), /<w:br/);
+  const accepted = await render("a");
+  assert.doesNotMatch(accepted, /<w:br|¶/);
+  assert.match(accepted, /<w:b\s*\/>.*后文/);
+});
+
+test("Word review keeps merged cells, table sizing, section geometry and header/footer parts intact", async () => {
+  const { Document, Packer, Paragraph, Table, TableCell, TableRow, PageOrientation, Header, Footer, WidthType } = await import("docx");
+  const { default: JSZip } = await import("jszip");
+  const { extractRawText } = await import("mammoth");
+  const { renderWordReview } = await import("../src/lib/documents/review-docx");
+  const p = (text: string) => new Paragraph(text);
+  const table = new Table({ columnWidths: [1900, 2500, 2100], width: { size: 6500, type: WidthType.DXA }, rows: [
+    new TableRow({ children: [
+      new TableCell({ columnSpan: 2, shading: { fill: "EEF5FF" }, children: [p("旧值")] }),
+      new TableCell({ children: [p("原价")] }),
+    ] }),
+    new TableRow({ children: ["备注", "说明", "另计"].map(value => new TableCell({ children: [p(value)] })) }),
+  ] });
+  const source = await Packer.toBuffer(new Document({ sections: [
+    { headers: { default: new Header({ children: [p("合同页眉")] }) },
+      properties: { page: { margin: { left: 1220, top: 900 } } }, children: [p("前言"), table, p("条文")] },
+    { footers: { default: new Footer({ children: [p("合同页脚")] }) },
+      properties: { page: { size: { orientation: PageOrientation.LANDSCAPE }, margin: { right: 1510 } } },
+      children: [p("末尾")] },
+  ] }));
+  const read = async (buffer: Buffer) => (await extractRawText({ buffer })).value.trim();
+  const body = await read(source);
+  const xml = async (buffer: Buffer) => (await JSZip.loadAsync(buffer)).file("word/document.xml")!.async("string");
+  const layout = (value: string) => value.match(/<w:(tblPr|tblGrid|tcPr|trPr|sectPr)\b[^>]*>[\s\S]*?<\/w:\1>|<w:(?:tr|tc|tbl)\b[^>]*>/g);
+  const original = layout(await xml(source));
+  assert.ok(original?.some(tag => tag.includes("gridSpan")));
+  assert.equal(original?.filter(tag => tag.startsWith("<w:sectPr")).length, 2);
+  const run = (choices: string) => renderWordReview(source, body, "全新内容", choices, true);
+  const preview = await run("");
+  assert.deepEqual(preview.edits.map(e => e.removed), body.split("\n\n"));
+  assert.equal(preview.edits.length, 8);
+  assert.equal((await xml(preview.file)).match(/<w:del /g)?.length, 8);
+  const rejected = await run("rrrrrrrr");
+  assert.equal(await read(rejected.file), body);
+  const mixed = await run("arararar");
+  assert.equal(await read(mixed.file), ["全新内容", "旧值", "", "备注", "", "另计", "", "末尾"].join("\n\n"));
+  assert.equal(mixed.replacement, await read(mixed.file));
+  const accepted = await run("all");
+  assert.equal(await read(accepted.file), "全新内容");
+  const split = await renderWordReview(source, body, body.replace("条文", "条文\n\n新增"), "all", true);
+  assert.equal(await read(split.file), body.replace("条文", "条文\n\n新增"));
+  const archive = await JSZip.loadAsync(source);
+  for (const { file } of [preview, rejected, mixed, accepted, split]) {
+    assert.deepEqual(layout(await xml(file)), original);
+    const saved = await JSZip.loadAsync(file);
+    for (const key of Object.keys(archive.files).filter(k => /word\/(header|footer|_rels\/document)/.test(k))) {
+      assert.deepEqual(await saved.file(key)!.async("nodebuffer"), await archive.file(key)!.async("nodebuffer"));
+    }
+  }
+});
+
+test("redline export retains native revisions, paragraph marks and decisions across multiple findings", async () => {
+  const { Document, Packer, Paragraph } = await import("docx");
+  const { default: JSZip } = await import("jszip");
+  const { exportWordReview } = await import("../src/lib/documents/review-docx");
+  const { parseClauses } = await import("../src/lib/documents/parser");
+  const lines = ["第一条 付款", "合同原文", "继续履行", "第二条 服务", "原始服务。另有约定。"];
+  const source = await Packer.toBuffer(new Document({ sections: [{ children: lines.map(t => new Paragraph(t)) }] }));
+  const clauses = parseClauses(lines.join("\n\n"));
+  const { GET } = await import("../src/app/api/contracts/[id]/route");
+  const fixture = (await (await GET(request("GET"), context("cr1"))).json()).findings[0];
+  const proposal = (i: number, id: string, suggestion: string) => ({
+    ...fixture, id, clauseUid: clauses[i].clauseUid, suggestion, status: "pending", excerptGrounded: true,
+  });
+  const proposals = [proposal(0, "join", "合同原文继续履行"), proposal(1, "first", "新增服务。另有约定。"),
+    proposal(1, "second", "原始服务。另有要求。")];
+  const file = await exportWordReview(source, true, clauses, proposals);
+  const xml = (await JSZip.loadAsync(file)).file("word/document.xml")!;
+  const text = await xml.async("string");
+  assert.match(text, /<w:pPr><w:rPr><w:del /);
+  assert.doesNotMatch(text, /¶|→/);
+  const ids = [...text.matchAll(/<w:(?:ins|del) w:id="(\d+)"/g)].map(m => m[1]);
+  assert.equal(ids.length, 5);
+  assert.equal(new Set(ids).size, ids.length);
+  const decided = proposals.map(f => ({ ...f, status: "ignored" }));
+  assert.deepEqual(await exportWordReview(file, true, clauses, decided), file);
+  await assert.rejects(exportWordReview(source, true, clauses, proposals, {
+    findingId: "join", expectedSuggestion: "已过期", choices: "a",
+  }), /审查建议已变化/);
+  await assert.rejects(exportWordReview(source, true, clauses, [...proposals,
+    proposal(1, "conflict", "删除服务。另有约定。")]), /相互冲突/);
+});

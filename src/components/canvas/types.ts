@@ -21,7 +21,7 @@ export interface ConflictState {
   message: string;
   conflictingClauseUids: string[];
   latestVersion: ContractVersionRecord;
-  pendingChanges: Array<{ clauseUid: string; body: string; richHtml?: string }>;
+  pendingChanges: import("@/lib/types").ManualChange[];
 }
 
 export interface LiveDiffPreview {

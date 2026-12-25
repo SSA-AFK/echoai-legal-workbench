@@ -7,6 +7,14 @@ import { invalidateDbCache } from "@/lib/db/cache";
 import { seedDb } from "@/lib/db/seed";
 import { libraries } from "@/lib/knowledge/libraries";
 
+// Older open workspaces can predate DOCX storage, including live in-memory sessions.
+export function ensureDocumentStorage(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS contract_documents(
+  version_id TEXT PRIMARY KEY REFERENCES contract_versions(id) ON DELETE CASCADE,
+  docx BLOB NOT NULL
+);`);
+}
+
 const schema = `
 CREATE TABLE IF NOT EXISTS kb_libraries(
   id TEXT PRIMARY KEY,
@@ -135,6 +143,7 @@ export function openWorkspace(path: string) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
     transaction(db, () => {
       db.exec(schema + accountSchema);
+      ensureDocumentStorage(db);
       const kbCols = db.prepare("PRAGMA table_info(kb_libraries)").all() as Array<{ name: string }>;
       if (!kbCols.some(col => col.name === "visible_roles")) {
         db.exec(`ALTER TABLE kb_libraries ADD COLUMN visible_roles TEXT NOT NULL DEFAULT '["admin","legal","staff"]'`);

@@ -47,6 +47,8 @@ export interface CanvasToolbarProps {
   isLatestVersion: boolean;
   isViewerOnly: boolean;
   editMode: boolean;
+  wordMode: boolean;
+  onOpenWord: () => void;
   saving: boolean;
   busyAi: boolean;
   needsReview: boolean;
@@ -91,6 +93,8 @@ export function CanvasToolbar({
   isLatestVersion,
   isViewerOnly,
   editMode,
+  wordMode,
+  onOpenWord,
   saving,
   busyAi,
   needsReview,
@@ -254,6 +258,7 @@ export function CanvasToolbar({
           </div>
 
           <select
+            disabled={saving}
             aria-label="切换合同版本"
             value={version.id}
             onChange={(e) => onSelectVersion(e.target.value)}
@@ -313,7 +318,7 @@ export function CanvasToolbar({
                   className="w-full px-2.5 py-2 rounded-[6px] text-left text-[12.5px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
                   <span>导出修订稿（Word .docx）</span>
-                  <span className="text-[10.5px] text-[#007d51] font-medium">红删绿增</span>
+                  <span className="text-[10.5px] text-[#007d51] font-medium">可逐处审阅</span>
                 </button>
                 <button
                   type="button"
@@ -324,7 +329,7 @@ export function CanvasToolbar({
                   }}
                   className="w-full px-2.5 py-2 rounded-[6px] text-left text-[12.5px] text-[#4e565f] hover:bg-[#ebeff2] hover:text-[#131a22] flex items-center justify-between transition cursor-pointer"
                 >
-                  <span>导出洁净定稿（Word .docx）</span>
+                  <span>导出条款净稿（Word .docx）</span>
                 </button>
                 <button
                   type="button"
@@ -346,9 +351,9 @@ export function CanvasToolbar({
           <button
             type="button"
             onClick={onRequestFinalize}
-            disabled={!canEdit || editMode}
+            disabled={!canEdit || hasUnsavedDraft || saving}
             title={
-              editMode
+              hasUnsavedDraft || saving
                 ? "请先保存或放弃当前编辑，再进行定稿确认"
                 : readonlyReason || "核对全部高风险项并锁定为最终定稿"
             }
@@ -399,26 +404,30 @@ export function CanvasToolbar({
           role="tablist"
           aria-label="合同视图模式"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!editMode && viewMode === "clean"}
-            onClick={() => onSelectViewMode("clean")}
-            className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium transition cursor-pointer whitespace-nowrap ${
-              !editMode && viewMode === "clean"
-                ? "bg-white text-[#131a22] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-                : "text-[#4e565f] hover:text-[#131a22]"
-            }`}
-          >
-            合同原文
+          <button type="button" role="tab" aria-selected={wordMode} onClick={onOpenWord} disabled={saving}
+            className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium cursor-pointer whitespace-nowrap ${wordMode ? "bg-[#007d51] text-white" : "hover:bg-white"}`}>
+            {canEdit ? "整篇编辑" : "文档预览"}
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={!editMode && viewMode === "diff"}
+            aria-selected={!wordMode && !editMode && viewMode === "clean"}
+            onClick={() => onSelectViewMode("clean")}
+            className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium transition cursor-pointer whitespace-nowrap ${
+              !wordMode && !editMode && viewMode === "clean"
+                ? "bg-white text-[#131a22] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                : "text-[#4e565f] hover:text-[#131a22]"
+            }`}
+          >
+            条款原文
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!wordMode && !editMode && viewMode === "diff"}
             onClick={() => onSelectViewMode("diff")}
             className={`h-6 px-2.5 rounded-[4px] text-[12px] font-medium transition cursor-pointer whitespace-nowrap ${
-              !editMode && viewMode === "diff"
+              !wordMode && !editMode && viewMode === "diff"
                 ? "bg-white text-[#131a22] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                 : "text-[#4e565f] hover:text-[#131a22]"
             }`}
@@ -441,13 +450,14 @@ export function CanvasToolbar({
             }`}
           >
             <Edit3 className="w-[12px] h-[12px]" strokeWidth={1.8} />
-            <span>编辑</span>
+            <span>条款编辑</span>
           </button>
         </div>
 
         <div className="flex items-center gap-1.5">
           <div className="relative">
             <button
+              hidden={wordMode}
               ref={displayTriggerRef}
               type="button"
               onClick={() => toggleMenu("display")}
@@ -528,7 +538,7 @@ export function CanvasToolbar({
         className="px-3 py-1.5 border-b text-[12px] text-[#4e565f] bg-[#fafafa]"
         style={{ borderColor: "var(--border)" }}
       >
-        {editMode ? (
+        {editMode && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex flex-wrap items-center gap-[2px]" role="toolbar" aria-label="合同文本格式">
               {formatButton("撤销 (Ctrl+Z)", Undo2, (e) => e.chain().focus().undo().run(), undefined, activeEditor?.can().undo())}
@@ -716,7 +726,8 @@ export function CanvasToolbar({
               </span>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !hasUnsavedDraft}
+                title="保存新版本 (Ctrl+S)"
                 onClick={onSaveEdits}
                 className="disabled:opacity-50 disabled:cursor-not-allowed h-7 px-2.5 rounded-[6px] bg-[#007d51] hover:bg-[#009d82] text-white text-[12px] font-medium inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
               >
@@ -730,12 +741,13 @@ export function CanvasToolbar({
                 className="disabled:opacity-50 disabled:cursor-not-allowed h-7 px-2 rounded-[6px] border border-[#e5e8ec] bg-white text-[#4e565f] hover:border-[#b91c1c]/40 hover:text-[#b91c1c] hover:bg-[#fef2f2] text-[12px] transition cursor-pointer whitespace-nowrap"
                 title={hasUnsavedDraft ? "放弃本标签页未保存的修改" : "退出编辑模式"}
               >
-                放弃
+                {hasUnsavedDraft ? "放弃" : "退出编辑"}
               </button>
             </div>
           </div>
-        ) : (
-          <div className="space-y-1.5">
+        )}
+        {!hasUnsavedDraft && (
+          <div className={editMode ? "mt-1.5 space-y-1.5" : "space-y-1.5"}>
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 {analysisTrigger}
@@ -749,7 +761,7 @@ export function CanvasToolbar({
                     {contract.reviewedVersionId || contract.hasUnconfirmedEdits ? "待复审 · 重新审查" : "开始审查"}
                   </button>
                 )}
-                {viewMode === "diff" && prevVersionLabel && (
+                {!wordMode && viewMode === "diff" && prevVersionLabel && (
                   <span className="hidden xl:inline-flex items-center gap-1.5 text-[11.5px] text-[#6b7280]">
                     <span>对比 {prevVersionLabel}：</span>
                     <span className="text-[#b91c1c] bg-[#d03739]/[0.11] px-1 rounded-[3px] line-through">删除</span>
@@ -779,7 +791,7 @@ export function CanvasToolbar({
                       下一风险
                     </button>
                   </div>
-                ) : (
+                ) : !editMode && !wordMode && (
                   <span
                     role="status"
                     aria-live="polite"

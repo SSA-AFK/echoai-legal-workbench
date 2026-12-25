@@ -3,7 +3,7 @@ import { allowedContracts } from "@/lib/auth/guard";
 import { z } from "zod";
 import { sanitizeRichHtml } from "@/lib/documents/rich-text";
 import { cachedByDomain, deepFreeze, lruGet, lruSet, prepareCached } from "@/lib/db/cache";
-import { getDb, transaction } from "@/lib/db/client";
+import { ensureDocumentStorage, getDb, transaction } from "@/lib/db/client";
 import { diffClauses } from "@/lib/documents/diff";
 import { HttpError, category, nonempty, stance } from "@/lib/http";
 import { locateExcerpt } from "@/lib/ai/llm";
@@ -19,13 +19,23 @@ export const contractInput = z.object({
   meta: z.object({ code: z.string().optional(), partyA: z.string().optional(), partyB: z.string().optional() }).optional(),
 });
 
-export const changesInput = z.array(z.object({
+const clauseInput = z.object({
   clauseUid: nonempty,
   body: z.string().refine(value => !!value.trim()),
   richHtml: z.string().max(100_000).optional(),
-})).min(1)
-  .refine(changes => new Set(changes.map(change => change.clauseUid)).size === changes.length, "条款标识不得重复");
-export type ClauseChange = z.infer<typeof changesInput>[number];
+});
+export type ClauseChange = z.infer<typeof clauseInput>;
+const fieldInput = z.object({
+  field: z.string().regex(/^(title|code|party[AB](Code|Addr|Rep)?|signPlace|signDate|preamble|feeTableTitle|feeTotal|feeRows:\d+:(item|spec|amount)|attachment:\d+|heading:.+)$/),
+  body: z.string().max(20000),
+}).strict();
+export const changesInput = z.array(z.union([fieldInput, clauseInput])).min(1)
+  .refine(changes => new Set(changes.map(change => "field" in change ? "field:" + change.field : "clause:" + change.clauseUid)).size === changes.length, "修改项不得重复");
+
+export function contractAtVersion(contract: ContractRecord, version: ContractVersionRecord) {
+  const header = version.header ?? contract.originalHeader;
+  return header ? { ...contract, ...header } : contract;
+}
 
 const MAX_PARSED_VERSIONS = 512;
 
@@ -304,7 +314,7 @@ export function contractDetail(contractId: string, baseVersionId?: string, versi
     }
 
     return deepFreeze({
-      contract,
+      contract: contractAtVersion(contract, version),
       version,
       versions,
       findings: findingsFor(version.id),
@@ -315,7 +325,7 @@ export function contractDetail(contractId: string, baseVersionId?: string, versi
   });
 }
 
-export function createContract(input: z.infer<typeof contractInput>, clauses: ContractClause[], sourceFilename?: string) {
+export function createContract(input: z.infer<typeof contractInput>, clauses: ContractClause[], sourceFilename?: string, docx?: Uint8Array) {
   if (!clauses.some(clause => clause.body)) throw new HttpError(422, "文档没有可导入的正文");
   return transaction(getDb(), () => {
     const db = getDb();
@@ -335,6 +345,10 @@ export function createContract(input: z.infer<typeof contractInput>, clauses: Co
     };
     insertContract(db, contract);
     insertVersion(db, version);
+    if (docx) {
+      ensureDocumentStorage(db);
+      db.prepare("INSERT INTO contract_documents VALUES (?, ?)").run(version.id, docx);
+    }
     const user = identity.getStore();
     if (user && user.role !== "demo") {
       getDb().prepare("INSERT INTO access_rights(contract, uid, owner, access_level) VALUES(?,?,1,'owner')").run(contractId, user.uid);
@@ -357,14 +371,22 @@ export function updateContract(contract: ContractRecord, confirmedVersionId?: st
 }
 
 /** The caller keeps the read, lock check and writes within one synchronous transaction. */
-export function applyChanges(contractId: string, baseVersionId: string, changes: ClauseChange[],
+export function applyChanges(contractId: string, baseVersionId: string, changes: z.infer<typeof changesInput>,
   source: "manual_edit" | "ai_revision", summary: string, acceptedFinding?: ReviewFindingRecord) {
   const db = getDb();
   const contract = contractById(contractId);
   ensureEditable(contract);
 
   const targets = new Map<string, ClauseChange>();
-  for (const change of changes) targets.set(change.clauseUid, change);
+  const fields = new Map<string, string>();
+  const headings = new Map<string, string>();
+  for (const change of changes) {
+    if ("clauseUid" in change) targets.set(change.clauseUid, change);
+    else if (source !== "manual_edit") throw new HttpError(422, "仅支持手动修改文档字段");
+    else if (change.field.startsWith("heading:")) headings.set(change.field.slice(8), change.body);
+    else fields.set(change.field, change.body);
+  }
+  const targetIds = new Set([...targets.keys(), ...headings.keys()]);
 
   let base: ContractVersionRecord;
   let current: ContractVersionRecord;
@@ -389,25 +411,26 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
 
     const baseClauseUids = new Set<string>();
     for (const clause of base.clauses) baseClauseUids.add(clause.clauseUid);
-    for (const uid of targets.keys()) {
+    for (const uid of targetIds) {
       if (!baseClauseUids.has(uid)) throw new HttpError(422, "目标条款不存在");
     }
 
     let cursor: ContractVersionRecord | undefined = current;
     const conflicts = new Set<string>();
+    if (fields.size) conflicts.add("合同信息");
     while (cursor && cursor.id !== base.id) {
       const parent: ContractVersionRecord | undefined = cursor.parentVersionId ? byId.get(cursor.parentVersionId) : undefined;
       const childTargets = new Map<string, ContractClause>();
       for (const clause of cursor.clauses) {
-        if (targets.has(clause.clauseUid)) childTargets.set(clause.clauseUid, clause);
+        if (targetIds.has(clause.clauseUid)) childTargets.set(clause.clauseUid, clause);
       }
       const parentTargets = new Map<string, ContractClause>();
       if (parent) {
         for (const clause of parent.clauses) {
-          if (targets.has(clause.clauseUid)) parentTargets.set(clause.clauseUid, clause);
+          if (targetIds.has(clause.clauseUid)) parentTargets.set(clause.clauseUid, clause);
         }
       }
-      for (const uid of targets.keys()) {
+      for (const uid of targetIds) {
         if (!clausesEqual(parentTargets.get(uid), childTargets.get(uid))) conflicts.add(uid);
       }
       cursor = parent;
@@ -420,14 +443,41 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
   if (base === current) {
     const baseClauseUids = new Set<string>();
     for (const clause of base.clauses) baseClauseUids.add(clause.clauseUid);
-    for (const uid of targets.keys()) {
+    for (const uid of targetIds) {
       if (!baseClauseUids.has(uid)) throw new HttpError(422, "目标条款不存在");
     }
   }
 
+  const original = { title: contract.title, counterparty: contract.counterparty, meta: contract.meta };
+  const header = structuredClone(original);
+  for (const [field, value] of fields) {
+    if (field === "title") {
+      if (!value.trim()) throw new HttpError(422, "合同标题不能为空");
+      header.title = value;
+    } else if (field.startsWith("feeRows:")) {
+      const [, index, column] = field.split(":");
+      const row = header.meta.feeRows?.[Number(index)];
+      if (!row || !["item", "spec", "amount"].includes(column)) throw new HttpError(422, "费用行不存在");
+      row[column as keyof typeof row] = value;
+    } else if (field.startsWith("attachment:")) {
+      const index = Number(field.split(":")[1]);
+      if (header.meta.attachments?.[index] === undefined) throw new HttpError(422, "附件不存在");
+      header.meta.attachments[index] = value;
+    } else {
+      Object.assign(header.meta, { [field]: value });
+      if (field === (contract.stance === "甲方" ? "partyB" : "partyA")) header.counterparty = value;
+    }
+  }
+  const headerChanged = fields.size > 0 && encode(original) !== encode(header);
   const modified = new Set<string>();
   const bodyChanges = new Set<string>();
-  const clauses = current.clauses.map(clause => {
+  const clauses = current.clauses.map(originalClause => {
+    const title = headings.get(originalClause.clauseUid) ?? originalClause.title;
+    const clause = title === originalClause.title ? originalClause : { ...originalClause, title };
+    if (clause !== originalClause) {
+      modified.add(clause.clauseUid);
+      bodyChanges.add(clause.clauseUid);
+    }
     const change = targets.get(clause.clauseUid);
     if (!change) return clause;
     const richHtml = source === "manual_edit" && change.richHtml !== undefined
@@ -439,12 +489,13 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
     modified.add(clause.clauseUid);
     return { ...clause, body: change.body, richHtml: richHtml || undefined };
   });
-  if (!modified.size) return { contract, version: current, diffs: diffClauses(undefined, current.clauses) };
+  if (!modified.size && !headerChanged) return { contract, version: current, diffs: diffClauses(undefined, current.clauses) };
 
   const versionNumber = latestVersionNumber + 1;
   const version: ContractVersionRecord = {
     id: id(), contractId, parentVersionId: current.id, versionNumber, versionLabel: `v1.${versionNumber - 1}`,
     actor: source === "ai_revision" ? "EchoAI" : preferences().name, source, summary,
+    header: headerChanged ? header : current.header,
     focusClauseUid: modified.values().next().value ?? null, clauses, createdAt: now(),
   };
   insertVersion(db, version);
@@ -464,12 +515,14 @@ export function applyChanges(contractId: string, baseVersionId: string, changes:
       ...(touched && !appliedFinding ? { status: "pending", ignoreReason: undefined, decidedBy: null, decidedAt: null } : {}),
     });
   }
-  const updated = { ...contract, currentVersionId: version.id,
-    reviewedVersionId: !bodyChanges.size && contract.reviewedVersionId === current.id
+  const updated = { ...contract, ...header,
+    originalHeader: contract.originalHeader ?? (headerChanged ? original : undefined),
+    currentVersionId: version.id,
+    reviewedVersionId: !headerChanged && !bodyChanges.size && contract.reviewedVersionId === current.id
       ? version.id : contract.reviewedVersionId, currentVersionLabel: version.versionLabel,
     hasUnconfirmedEdits: true, updatedAt: version.createdAt };
   updateContract(updated);
-  audit(contractId, source, { baseVersionId, versionId: version.id, changedClauseUids: [...modified], summary },
+  audit(contractId, source, { baseVersionId, versionId: version.id, changedClauseUids: [...modified], changedFields: [...fields.keys()], summary },
     { versionLabel: version.versionLabel, clauseUid: version.focusClauseUid }, source === "ai_revision" ? "ai" : "user");
   return { contract: updated, version, diffs: diffClauses(current.clauses, clauses) };
 }

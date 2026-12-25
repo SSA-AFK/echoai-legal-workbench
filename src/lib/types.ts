@@ -15,6 +15,7 @@ export interface ContractClause {
 }
 
 export interface ContractMeta {
+  signPlace?: string;
   preamble?: string;
   feeTableTitle?: string;
   code?: string;
@@ -33,7 +34,13 @@ export interface ContractMeta {
   sourceFilename?: string;
 }
 
+export type DocumentHeader = { title: string; counterparty: string; meta: ContractMeta };
+export type ManualChange =
+  | { clauseUid: string; body: string; richHtml?: string }
+  | { field: string; body: string };
+
 export interface ContractRecord {
+  originalHeader?: DocumentHeader;
   reviewedVersionId?: string;
   id: string;
   title: string;
@@ -56,6 +63,7 @@ export interface ContractRecord {
 }
 
 export interface ContractVersionRecord {
+  header?: DocumentHeader;
   id: string;
   contractId: string;
   versionLabel: string;
@@ -67,6 +75,12 @@ export interface ContractVersionRecord {
   focusClauseUid: string | null;
   clauses: ContractClause[];
   createdAt: string;
+}
+
+export interface ReviewExportDraft {
+  findingId: string;
+  expectedSuggestion: string;
+  choices: string;
 }
 
 export interface ReviewFindingRecord {

@@ -23,7 +23,9 @@ function handlePOST(request: Request): Promise<Response> {
         title: form.get("title") ?? file.name.replace(/\.[^.]+$/u, ""), category: form.get("category") ?? undefined,
         stance: form.get("stance") ?? undefined, counterparty: form.get("counterparty") ?? undefined,
       });
-      return Response.json(createContract(input, parseClauses(await extractDocument(file)), file.name), { status: 201 });
+      const clauses = parseClauses(await extractDocument(file));
+      const docx = /\.docx$/i.test(file.name) ? new Uint8Array(await file.arrayBuffer()) : undefined;
+      return Response.json(createContract(input, clauses, file.name, docx), { status: 201 });
     }
     const input = await readJson(request, contractInput.extend({ text: nonempty.max(2_000_000) }));
     return Response.json(createContract(input, parseClauses(input.text)), { status: 201 });

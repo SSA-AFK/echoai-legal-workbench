@@ -55,9 +55,11 @@ export async function exportDocument(format: ExportFormat, contract: ContractRec
   const { meta } = contract;
   const identity = [meta.code && `合同编号：${meta.code}`, meta.partyA && `甲方：${meta.partyA}`,
     meta.partyACode, meta.partyAAddr, meta.partyARep, meta.partyB && `乙方：${meta.partyB}`, meta.partyBCode,
-    meta.partyBAddr, meta.partyBRep, meta.signDate, meta.preamble].filter((value): value is string => !!value);
+    meta.partyBAddr, meta.partyBRep, meta.signPlace, meta.signDate, meta.preamble].filter((value): value is string => !!value);
   const feeTitle = meta.feeTableTitle ?? "表 4-1 服务订阅配置与年度费用明细";
   const feeRows = meta.feeRows ?? [];
+  const feeCells = feeRows.map(row => [row.item, row.spec, row.amount]);
+  if (meta.feeTotal) feeCells.push(["年度合计（含税）", "", meta.feeTotal]);
   const attachments = meta.attachments ?? [];
   if (format === "pdf-report") {
     const counts = (level: string) => findings.filter(finding => finding.riskLevel === level).length;
@@ -66,15 +68,32 @@ export async function exportDocument(format: ExportFormat, contract: ContractRec
 <h1>${escape(contract.title)}</h1><p>${escape(version.versionLabel)}</p>${identity.map(value => `<p>${escape(value)}</p>`).join("")}
 <h2>风险摘要</h2><p>高风险 ${counts("high")} · 中风险 ${counts("med")} · 已合规 ${counts("ok")} · 待处置高风险 ${findings.filter(f => f.riskLevel === "high" && f.status === "pending").length}</p>
 <ul>${findings.map(finding => `<li>${escape(finding.clauseTitle)} · ${escape(finding.ruleRef)} · ${escape(finding.status)}。 ${escape(finding.reason)}</li>`).join("")}</ul>
-<h2>合同正文</h2>${version.clauses.map(clause => `<section><h3>${escape(clause.title)}</h3><p>${escape(clause.body)}</p>${feeRows.length && clause.clauseUid === "c4" ? `<table><caption>${escape(feeTitle)}</caption>${feeRows.map(row => `<tr><td>${escape(row.item)}</td><td>${escape(row.spec)}</td><td>${escape(row.amount)}</td></tr>`).join("")}</table>` : ""}</section>`).join("")}
+<h2>合同正文</h2>${version.clauses.map(clause => `<section><h3>${escape(clause.title)}</h3><p>${escape(clause.body)}</p>${feeRows.length && clause.clauseUid === "c4" ? `<table><caption>${escape(feeTitle)}</caption>${feeCells.map(cells => `<tr>${cells.map(cell => `<td>${escape(cell)}</td>`).join("")}</tr>`).join("")}</table>` : ""}</section>`).join("")}
 ${attachments.map(value => `<p>${escape(value)}</p>`).join("")}<h2>审计记录</h2><ol>${events.map(event => `<li>${escape(event.createdAt)} · ${escape(event.actor)} · ${escape(event.detail)}</li>`).join("")}</ol>
 </body></html>`;
     return { body: html, mime: "text/html; charset=utf-8", extension: "html" };
   }
 
   const redline = format === "docx-redline";
-  const children: Array<Paragraph | Table> = [new Paragraph({ text: contract.title, heading: "Title" }),
-    ...identity.map(text => new Paragraph(text))];
+  const children: Array<Paragraph | Table> = [];
+  if (meta.code) children.push(new Paragraph({ text: "合同编号：" + meta.code, alignment: "right" }));
+  children.push(new Paragraph({ text: contract.title, heading: "Title", alignment: "center" }));
+  const partyRows = [
+    ["甲方", meta.partyA, "乙方", meta.partyB],
+    ["统一社会信用代码", meta.partyACode, "统一社会信用代码", meta.partyBCode],
+    ["注册地址", meta.partyAAddr, "注册地址", meta.partyBAddr],
+    ["法定代表人", meta.partyARep, "法定代表人", meta.partyBRep],
+    ["签订地点", meta.signPlace, "签订日期", meta.signDate],
+  ].filter(row => row[1] || row[3]);
+  if (partyRows.length) {
+    children.push(new Table({
+      width: { size: 100, type: "pct" },
+      rows: partyRows.map(row => new TableRow({
+        children: row.map(text => new TableCell({ children: [new Paragraph(text ?? "")] })),
+      })),
+    }));
+  }
+  if (meta.preamble) children.push(new Paragraph(meta.preamble));
   const rich = new Map(version.clauses.map(c => [c.clauseUid, c.richHtml]));
   const clauses = redline ? diffs : version.clauses.map(clause => ({
     ...clause, tokens: [{ type: "equal", value: clause.body } satisfies DiffToken],
@@ -86,7 +105,7 @@ ${attachments.map(value => `<p>${escape(value)}</p>`).join("")}<h2>审计记录<
     else children.push(new Paragraph({ children: clause.tokens.flatMap(t => runs(t)) }));
     if (clause.clauseUid === "c4" && feeRows.length) {
       children.push(new Paragraph(feeTitle), new Table({
-        rows: [["服务模块", "规格与服务期限", "含税年费（元）"], ...feeRows.map(row => [row.item, row.spec, row.amount])]
+        rows: [["服务模块", "规格与服务期限", "含税年费（元）"], ...feeCells]
           .map(cells => new TableRow({ children: cells.map(text => new TableCell({ children: [new Paragraph(text)] })) })),
       }));
     }

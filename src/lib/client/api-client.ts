@@ -14,6 +14,7 @@ import type {
   MessageRecord,
   PlaybookRuleRecord,
   ReviewFindingRecord,
+  ReviewExportDraft,
   RiskLevel,
   SavedTurnRecord,
   Stance,
@@ -233,7 +234,7 @@ export const apiClient = {
     contractId: string,
     payload: {
       baseVersionId: string;
-      changes: Array<{ clauseUid: string; body: string; richHtml?: string }>;
+      changes: import("@/lib/types").ManualChange[];
     }
   ): Promise<ReviseContractResponse> {
     return requestJson<ReviseContractResponse>(
@@ -251,6 +252,8 @@ export const apiClient = {
     contractId: string,
     findingId: string,
     payload: {
+      choices?: string;
+      expectedSuggestion?: string;
       ignoreReason?: string;
       status: "accepted" | "ignored";
       applySuggestion: boolean;
@@ -271,12 +274,15 @@ export const apiClient = {
   async exportContract(
     contractId: string,
     format: ExportFormat,
-    versionId: string
+    versionId: string,
+    draft?: ReviewExportDraft
   ): Promise<Blob> {
     const url = `/api/contracts/${contractId}/export?format=${encodeURIComponent(
       format
     )}&versionId=${encodeURIComponent(versionId)}`;
-    const res = await workspaceFetch(url);
+    const res = await workspaceFetch(url, draft ? {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
+    } : undefined);
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       const message = typeof data.error === "string" && data.error ? data.error : "导出失败";

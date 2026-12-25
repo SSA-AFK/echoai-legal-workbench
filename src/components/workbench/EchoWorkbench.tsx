@@ -11,6 +11,7 @@ import type {
   KbQaEntryRecord,
   PlaybookRuleRecord,
   ReviewFindingRecord,
+  ReviewExportDraft,
   SavedTurnRecord,
   UserPreferences,
 } from "@/lib/types";
@@ -35,6 +36,19 @@ import { useConversationStream } from "./useConversationStream";
 import { ChatThreadView } from "./ChatThreadView";
 import { WorkbenchHomeView } from "./WorkbenchHomeView";
 
+type DialogToggle = React.Dispatch<React.SetStateAction<boolean>>;
+
+// Keep dialog visibility local so opening a dialog skips rendering the workspace behind it.
+function DialogSlot({ ref, children }: {
+  ref: React.Ref<DialogToggle>;
+  children: (open: boolean, close: () => void) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  React.useImperativeHandle(ref, () => setOpen, []);
+  const close = useCallback(() => setOpen(false), []);
+  return children(open, close);
+}
+
 export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
   useEffect(() => {
     sessionStorage.setItem("echoai.uid", uid);
@@ -58,18 +72,19 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const [mobileChatId, setMobileChatId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [reviewRequest, setReviewRequest] = useState<{ id: string; findingId?: string }>();
   const [liveDiffPreview, setLiveDiffPreview] = useState<LiveDiffPreview | null>(null);
   const [applyingFindingId, setApplyingFindingId] = useState<string | null>(null);
 
-  const [canvasWidth, setCanvasWidth] = useState(580);
+  const [canvasWidth, setCanvasWidth] = useState<number | null>(null);
   const [resizing, setResizing] = useState(false);
   const [floatingReply, setFloatingReply] = useState<string | null>(null);
   const [lastPulsedUid, setLastPulsedUid] = useState<string | null>(null);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [closeGateOpen, setCloseGateOpen] = useState(false);
+  const settingsDialog = useRef<DialogToggle>(null);
+  const uploadDialog = useRef<DialogToggle>(null);
+  const searchDialog = useRef<DialogToggle>(null);
+  const closeGateDialog = useRef<DialogToggle>(null);
   const [closeAfterGate, setCloseAfterGate] = useState(false);
 
   const [toastMsg, setToastMsg] = useState("");
@@ -112,18 +127,26 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
   const navigation = useWorkbenchNavigation(services);
   const {
     loading, view, setView, activeConvId, setActiveConvId, messages, setMessages,
-    activeDetail, setActiveDetail, canvasVisible, setCanvasVisible, canvasExpanded, setCanvasExpanded,
+    activeDetail, setActiveDetail, canvasExpanded, setCanvasExpanded,
     conflict, setConflict, contractPickerOpen, setContractPickerOpen, navRequestSeqRef, navSnapshotRef,
     loadContractDetail, loadConversation, openContractInPlace,
   } = navigation;
-  const { sendMessage, composerText, setComposerText, busyAi, streamingConvId, streamingText, activeSkillLabel } =
-    useConversationStream(services, navigation, setFloatingReply, setLastPulsedUid);
+  const { sendMessage: sendToConversation, composerText, setComposerText, busyAi, streamingConvId, streamingText, activeSkillLabel } =
+    useConversationStream(services, navigation, setFloatingReply, setLastPulsedUid, id => setReviewRequest({ id }));
+
+  const sendMessage = async (text?: string, fromFloating = false) => {
+    if (canvasDirtyRef.current) {
+      showToast("请先保存文档修改，AI 将基于已保存的版本处理");
+      return;
+    }
+    await sendToConversation(text, fromFloating);
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSearchOpen((v) => !v);
+        searchDialog.current?.((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
         if (!confirmLeaveUnsavedDraft("新建对话")) return;
@@ -133,11 +156,11 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
         setMessages([]);
         setCanvasExpanded(false);
       } else if (e.key === "Escape") {
-        setSearchOpen(false);
-        setSettingsOpen(false);
-        setUploadOpen(false);
+        searchDialog.current?.(false);
+        settingsDialog.current?.(false);
+        uploadDialog.current?.(false);
         setContractPickerOpen(false);
-        setCloseGateOpen(false);
+        closeGateDialog.current?.(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -197,10 +220,8 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const previewFindingOnCanvas = (finding: ReviewFindingRecord) => {
     if (!activeDetail || !finding.suggestion) return;
-    if (liveDiffPreview?.clauseUid === finding.clauseUid && !liveDiffPreview.isAnimating) {
-      setLiveDiffPreview(null);
-      return;
-    }
+    if (canvasDirtyRef.current) return showToast("请先保存当前修改");
+    setReviewRequest({ id: activeDetail.contract.id, findingId: finding.id });
     const clause = activeDetail.version.clauses.find((c) => c.clauseUid === finding.clauseUid);
     if (!clause) return;
     const tokens = diffText(clause.body, finding.suggestion);
@@ -238,31 +259,12 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
 
   const applyFindingWithLivePreview = async (finding: ReviewFindingRecord) => {
     if (!activeDetail || applyingFindingId) return;
+    if (canvasDirtyRef.current) {
+      showToast("请先保存文档修改，再应用审查建议");
+      return;
+    }
     setApplyingFindingId(finding.id);
     try {
-      const clause = activeDetail.version.clauses.find((c) => c.clauseUid === finding.clauseUid);
-      if (clause && finding.suggestion) {
-        const tokens = diffText(clause.body, finding.suggestion);
-        const total = tokens.length;
-        const step = Math.max(1, Math.ceil(total / 12));
-        for (let count = step; count <= total; count += step) {
-          setLiveDiffPreview({
-            clauseUid: finding.clauseUid,
-            tokens,
-            revealedCount: Math.min(count, total),
-            statusLabel: "AI 正在实时修订（红删绿增）…",
-            isAnimating: true,
-          });
-          await new Promise((r) => setTimeout(r, 42));
-        }
-        setLiveDiffPreview({
-          clauseUid: finding.clauseUid,
-          tokens,
-          revealedCount: total,
-          statusLabel: "AI 正在写入新版本…",
-          isAnimating: true,
-        });
-      }
       await handleDecideFinding(finding.id, "accepted", true);
       setLastPulsedUid(finding.clauseUid);
     } finally {
@@ -280,7 +282,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
       const data = await apiClient.reviseContract(activeDetail.contract.id, { baseVersionId, changes });
       if (data.version?.id) setLastSavedVersionId(data.version.id);
       await Promise.all([loadContractDetail(activeDetail.contract.id), fetchBootstrap()]);
-      if (changes[0]?.clauseUid) setLastPulsedUid(changes[0].clauseUid);
+      if (changes[0] && "clauseUid" in changes[0]) setLastPulsedUid(changes[0].clauseUid);
       showToast(`手动修订已保存为 ${data.version?.versionLabel || "新版本"}`);
       return { ok: true };
     } catch (err) {
@@ -338,10 +340,12 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     return true;
   };
 
-  const handleExport = async (format: ExportFormat) => {
+  const handleExport = async (format: ExportFormat, draft?: ReviewExportDraft) => {
     if (!activeDetail) return;
     try {
-      const blob = await apiClient.exportContract(activeDetail.contract.id, format, activeDetail.version.id);
+      if (format === "docx-redline" && canvasDirtyRef.current && !draft)
+        return showToast("请先保存正文修改，再导出修订稿");
+      const blob = await apiClient.exportContract(activeDetail.contract.id, format, activeDetail.version.id, draft);
       const ext = format === "pdf-report" ? "html" : "docx";
       const filename = `${activeDetail.contract.title}-${activeDetail.version.versionLabel}-${format}.${ext}`;
       const link = document.createElement("a");
@@ -353,22 +357,22 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
       URL.revokeObjectURL(link.href);
       await loadContractDetail(activeDetail.contract.id, activeDetail.version.id);
       showToast("已导出文件（仅记审计留痕，版本号不变）");
-    } catch {
-      showToast("导出失败");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "导出失败");
     }
   };
 
   const handleFinalizeAction = async (action: "confirm_lock" | "save_draft" | "discard") => {
     if (!activeDetail) return;
     if (action === "save_draft" && canvasDirtyRef.current && canvasPersistErrorRef.current) {
-      setCloseGateOpen(false);
+      closeGateDialog.current?.(false);
       setCloseAfterGate(false);
       showToast("本地暂存失败（浏览器存储不可用或已满），请直接点击「保存新版本」");
       return;
     }
     try {
       await apiClient.finalizeContract(activeDetail.contract.id, { action, baseVersionId: activeDetail.version.id });
-      setCloseGateOpen(false);
+      closeGateDialog.current?.(false);
       await fetchBootstrap();
       if (closeAfterGate) {
         if (action !== "save_draft") {
@@ -380,12 +384,9 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
             // ignore storage errors
           }
         }
-        setCanvasVisible(false);
-        setTimeout(() => {
-          setActiveDetail(null);
-          setCanvasExpanded(false);
-          setCloseAfterGate(false);
-        }, 240);
+        setActiveDetail(null);
+        setCanvasExpanded(false);
+        setCloseAfterGate(false);
       } else {
         await loadContractDetail(activeDetail.contract.id);
       }
@@ -411,7 +412,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     );
     if (canShowCloseGate) {
       setCloseAfterGate(true);
-      setCloseGateOpen(true);
+      closeGateDialog.current?.(true);
       return;
     }
     if (!confirmLeaveUnsavedDraft("关闭合同面板")) return;
@@ -424,11 +425,8 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
         // ignore storage errors on explicit close
       }
     }
-    setCanvasVisible(false);
-    setTimeout(() => {
-      setActiveDetail(null);
-      setCanvasExpanded(false);
-    }, 240);
+    setActiveDetail(null);
+    setCanvasExpanded(false);
   };
 
   const handleSavePreferences = async (patch: Partial<UserPreferences>) => {
@@ -463,7 +461,6 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     try {
       await apiClient.deleteContract(contractId);
       if (activeDetail?.contract.id === contractId) {
-        setCanvasVisible(false);
         setActiveDetail(null);
         setCanvasExpanded(false);
       }
@@ -504,11 +501,11 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     setMessages([]);
     setCanvasExpanded(false);
   }, [confirmLeaveUnsavedDraft]);
-  const onOpenSearchModal = useCallback(() => setSearchOpen(true), []);
-  const onOpenSettingsModal = useCallback(() => setSettingsOpen(true), []);
+  const onOpenSearchModal = useCallback(() => searchDialog.current?.(true), []);
+  const onOpenSettingsModal = useCallback(() => settingsDialog.current?.(true), []);
   const onSidebarSelectConversation = useCallback((conv: ConversationRecord) => {
     if (conv.id !== activeConvId && !confirmLeaveUnsavedDraft("切换会话")) return;
-    void loadConversation(conv.id);
+    void loadConversation(conv.id, conv.contractId);
   }, [activeConvId, confirmLeaveUnsavedDraft, loadConversation]);
   const onOpenContractGuarded = useCallback(
     (id: string, switchToChat: boolean) => {
@@ -533,7 +530,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
   const onCanvasRequestClose = useCallback(() => handleRequestCloseCanvasRef.current(), []);
   const onCanvasRequestFinalize = useCallback(() => {
     setCloseAfterGate(false);
-    setCloseGateOpen(true);
+    closeGateDialog.current?.(true);
   }, []);
   const onCanvasSelectVersion = useCallback((vid: string) => {
     const cid = activeDetailRef.current?.contract.id;
@@ -548,7 +545,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
     (title: string, body: string) => handleInsertClauseRef.current(title, body),
     []
   );
-  const onCanvasExport = useCallback((format: ExportFormat) => handleExportRef.current(format), []);
+  const onCanvasExport = useCallback((format: ExportFormat, draft?: ReviewExportDraft) => handleExportRef.current(format, draft), []);
   const onCanvasSendFloatingAi = useCallback((t: string) => sendMessageRef.current(t, true), []);
   const onCanvasClearFloatingReply = useCallback(() => setFloatingReply(null), []);
   const onCanvasRestoreToSplit = useCallback(() => {
@@ -597,7 +594,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
             <ContractLedgerView
               contracts={contracts}
               onOpenContract={(id) => void openContractInPlace(id, true)}
-              onOpenUpload={() => setUploadOpen(true)}
+              onOpenUpload={() => uploadDialog.current?.(true)}
               onDeleteContract={handleDeleteContract}
             />
           )}
@@ -655,7 +652,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
               onToggleContractPicker={() => setContractPickerOpen((v) => !v)}
               onOpenUpload={() => {
                 setContractPickerOpen(false);
-                setUploadOpen(true);
+                uploadDialog.current?.(true);
               }}
               onSelectContract={(id, switchToChat) => onOpenContractGuarded(id, switchToChat)}
               composerText={composerText}
@@ -675,7 +672,7 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
               onToggleContractPicker={() => setContractPickerOpen((v) => !v)}
               onOpenUpload={() => {
                 setContractPickerOpen(false);
-                setUploadOpen(true);
+                uploadDialog.current?.(true);
               }}
               onSelectContract={(id) => { setMobileChatId(null); onOpenContractGuarded(id, false); }}
               composerText={composerText}
@@ -709,21 +706,21 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
       {showCanvas && !canvasExpanded && (
         <div
           onMouseDown={() => setResizing(true)}
-          onDoubleClick={() => setCanvasWidth(580)}
+          onDoubleClick={() => setCanvasWidth(null)}
           className={`cv-resizer ${resizing ? "is-dragging" : ""}`}
-          title="拖拽调节会话与合同窗口宽度（双击恢复默认）"
+          title="拖拽调节会话与合同窗口宽度（双击恢复半屏）"
         />
       )}
 
       {showCanvas && activeDetail && (
         <div
-          className={`echo-canvas-shell h-full ${mobileChat ? "is-mobile-hidden" : ""} ${canvasVisible ? "is-open" : ""} ${
+          className={`echo-canvas-shell h-full ${mobileChat ? "is-mobile-hidden" : ""} ${
             canvasExpanded ? "is-expanded" : ""
-          } ${resizing ? "is-resizing" : ""}`}
+          }`}
           style={
             canvasExpanded
               ? { flex: 1, minWidth: 0 }
-              : { width: canvasVisible ? `min(${canvasWidth}px, 50vw)` : 0 }
+              : { width: canvasWidth === null ? "50vw" : `min(${canvasWidth}px, 50vw)` }
           }
         >
           <div className="echo-canvas-inner">
@@ -736,6 +733,17 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
               onRequestClose={onCanvasRequestClose}
               onRequestFinalize={onCanvasRequestFinalize}
               onSelectVersion={onCanvasSelectVersion}
+              reviewRequest={reviewRequest}
+              onReviewClosed={() => { setLiveDiffPreview(null); setReviewRequest(undefined); }}
+              onWordSaved={async (versionId, message) => {
+                const contractId = activeDetail.contract.id;
+                const loaded = await loadContractDetail(contractId, versionId, contractId);
+                if (loaded) {
+                  void fetchBootstrap();
+                  showToast(message ?? "Word 文档已保存");
+                }
+                return loaded;
+              }}
               onSaveManualEdits={onCanvasSaveManualEdits}
               onInsertClause={onCanvasInsertClause}
               onExport={onCanvasExport}
@@ -756,51 +764,67 @@ export function EchoWorkbench({ uid, role }: { uid: string; role: string }) {
         </div>
       )}
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        preferences={preferences}
-        onSavePreferences={handleSavePreferences}
-      />
+      <DialogSlot ref={settingsDialog}>
+        {(open, close) => (
+          <SettingsModal
+            open={open}
+            onClose={close}
+            preferences={preferences}
+            onSavePreferences={handleSavePreferences}
+          />
+        )}
+      </DialogSlot>
 
-      <CloseConfirmModal canLock={role !== "staff"}
-        open={closeGateOpen}
-        onClose={() => setCloseGateOpen(false)}
-        contract={activeDetail?.contract || null}
-        pendingHighCount={pendingHighInActive}
-        acceptedCount={acceptedInActive}
-        ignoredCount={ignoredInActive}
-        actorName={preferences.name}
-        onAction={handleFinalizeAction}
-        onRunPlaybookReview={async () => {
-          setCloseGateOpen(false);
-          setView("chat");
-          await sendMessage("请帮我按 Playbook 红线审查这份合同");
-        }}
-      />
+      <DialogSlot ref={closeGateDialog}>
+        {(open, close) => (
+          <CloseConfirmModal canLock={role !== "staff"}
+            open={open}
+            onClose={close}
+            contract={activeDetail?.contract || null}
+            pendingHighCount={pendingHighInActive}
+            acceptedCount={acceptedInActive}
+            ignoredCount={ignoredInActive}
+            actorName={preferences.name}
+            onAction={handleFinalizeAction}
+            onRunPlaybookReview={async () => {
+              close();
+              setView("chat");
+              await sendMessage("请帮我按 Playbook 红线审查这份合同");
+            }}
+          />
+        )}
+      </DialogSlot>
 
-      <UploadContractModal
-        open={uploadOpen}
-        onClose={() => setUploadOpen(false)}
-        defaultStance={preferences.stance}
-        onCreated={async (contractId, notice) => {
-          await fetchBootstrap();
-          await openContractInPlace(contractId, true);
-          showToast(notice ?? "合同解析成功，已打开 A4 实时画布");
-        }}
-      />
+      <DialogSlot ref={uploadDialog}>
+        {(open, close) => (
+          <UploadContractModal
+            open={open}
+            onClose={close}
+            defaultStance={preferences.stance}
+            onCreated={async (contractId, notice) => {
+              await fetchBootstrap();
+              await openContractInPlace(contractId, true);
+              showToast(notice ?? "合同解析成功，已打开 A4 实时画布");
+            }}
+          />
+        )}
+      </DialogSlot>
 
-      <SearchPalette
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        conversations={conversations}
-        contracts={contracts}
-        onSelectConversation={(conv) => {
-          if (conv.id !== activeConvId && !confirmLeaveUnsavedDraft("切换会话")) return;
-          void loadConversation(conv.id);
-        }}
-        onSelectContract={(id) => onOpenContractGuarded(id, true)}
-      />
+      <DialogSlot ref={searchDialog}>
+        {(open, close) => (
+          <SearchPalette
+            open={open}
+            onClose={close}
+            conversations={conversations}
+            contracts={contracts}
+            onSelectConversation={(conv) => {
+              if (conv.id !== activeConvId && !confirmLeaveUnsavedDraft("切换会话")) return;
+              void loadConversation(conv.id, conv.contractId);
+            }}
+            onSelectContract={(id) => onOpenContractGuarded(id, true)}
+          />
+        )}
+      </DialogSlot>
 
       <div className={`echo-toast ${toastShow ? "show" : ""}`} role="status" aria-live="polite">
         {toastMsg}

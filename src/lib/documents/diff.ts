@@ -53,3 +53,20 @@ export function diffClauses(previous: ContractClause[] | undefined, current: Con
     return { clauseUid, clauseNumber, title, hasChanges: true, tokens: diffText(oldBody, newBody) };
   });
 }
+
+export function reviewEdits(before: string, after: string) {
+  const edits: { start: number; removed: string; added: string }[] = [];
+  let offset = 0;
+  for (const token of diffText(before, after)) {
+    if (token.type !== "equal") {
+      let edit = edits.at(-1);
+      if (!edit || edit.start + edit.removed.length !== offset) {
+        edit = { start: offset, removed: "", added: "" };
+        edits.push(edit);
+      }
+      edit[token.type] += token.value;
+    }
+    if (token.type !== "added") offset += token.value.length;
+  }
+  return edits;
+}

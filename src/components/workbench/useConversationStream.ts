@@ -26,6 +26,7 @@ export function useConversationStream(
   navigation: ReturnType<typeof useWorkbenchNavigation>,
   setFloatingReply: (value: string) => void,
   setLastPulsedUid: (value: string) => void,
+  onReviewed: (id: string) => void,
 ) {
   const { activeDetail, activeConvId, setActiveConvId, setView, navRequestSeqRef, navSnapshotRef,
     setConflict, setMessages, loadContractDetail } = navigation;
@@ -134,7 +135,8 @@ export function useConversationStream(
           const focusUid = donePayload?.version?.focusClauseUid;
           if (focusUid) setLastPulsedUid(focusUid);
           if (donePayload?.review || donePayload?.invokedSkills?.includes("run_playbook_review")) {
-            showToast("EchoAI 已完成合同风险分析，请在对话卡片中查看与一键修改");
+            onReviewed(targetContractId);
+            showToast("审查完成，可在 Word 中逐处核对修订");
           } else if (donePayload?.version?.versionLabel) {
             showToast(`EchoAI 已生成新版本 ${donePayload.version.versionLabel}`);
           }

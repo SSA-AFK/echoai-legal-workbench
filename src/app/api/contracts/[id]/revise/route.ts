@@ -17,7 +17,7 @@ function handlePOST(request: Request, context: RouteContext): Promise<Response> 
     const input = await readJson(request, inputSchema);
     if ("changes" in input) {
       return Response.json(transaction(getDb(), () => applyChanges(id, input.baseVersionId, input.changes, "manual_edit",
-        input.summary ?? "手动修改条款")));
+        input.summary ?? (input.changes.some(change => "field" in change) ? "手动修改合同内容" : "手动修改条款"))));
     }
     const revision = await prepareRevision(id, input.baseVersionId, input.instruction, input.clauseUids);
     const result = transaction(getDb(), () => applyChanges(id, input.baseVersionId, revision.changes, "ai_revision",

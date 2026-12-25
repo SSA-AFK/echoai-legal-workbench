@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -52,7 +52,34 @@ export function MarkButtons({ editor }: { editor: Editor | null }) {
   );
 }
 
-export const TiptapClauseEditor = memo(function TiptapClauseEditor({
+// Keep the full text in the document for search and scrolling. Once activated,
+// retain each editor so scrolling away never drops its undo history.
+export const TiptapClauseEditor = memo(function TiptapClauseEditor(props: Props & { eager: boolean }) {
+  const preview = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(props.eager || props.autoFocus);
+  const [focusRequested, setFocusRequested] = useState(false);
+  useEffect(() => {
+    const node = preview.current;
+    if (!node || active) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setActive(true);
+    }, { root: node.closest(".docx-paper-bg"), rootMargin: "280px 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
+
+  if (active || props.autoFocus || focusRequested) {
+    return <ActiveClauseEditor {...props} autoFocus={props.autoFocus || focusRequested} />;
+  }
+  const html = sanitizeRichHtml(props.initialRichHtml || "") || plainTextToRichHtml(props.initialBody);
+  return (
+    <div ref={preview} className="tiptap-clause-content cursor-text" tabIndex={0}
+      onFocus={() => setFocusRequested(true)} onPointerDown={() => setFocusRequested(true)}
+      dangerouslySetInnerHTML={{ __html: html }} />
+  );
+});
+
+const ActiveClauseEditor = memo(function ActiveClauseEditor({
   initialBody, initialRichHtml, clauseUid, clauseNumber, clauseTitle,
   autoFocus, busyAi, onChange, onFocusEditor, onSelectionAiAction,
 }: Props) {
@@ -131,7 +158,9 @@ export const TiptapClauseEditor = memo(function TiptapClauseEditor({
 
   return (
     <div className="relative" ref={container}>
-      <EditorContent editor={editor} />
+      {editor ? <EditorContent editor={editor} /> : (
+        <div className="tiptap-clause-content" dangerouslySetInnerHTML={{ __html: content }} />
+      )}
       {editor && bubble && (
         <div role="toolbar" aria-label="选中文字操作"
           className="absolute z-20 flex items-center gap-0.5 rounded-lg border border-[#dfe3e9] bg-white p-1 shadow-lg font-sans whitespace-nowrap -translate-x-1/2 -translate-y-full"

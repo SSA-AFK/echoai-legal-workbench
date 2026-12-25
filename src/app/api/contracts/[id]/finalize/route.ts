@@ -1,7 +1,7 @@
 import { current } from "@/lib/auth/context";
 import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
-import { contractById, findingsFor, updateContract, versionById } from "@/lib/domain/contracts";
+import { contractAtVersion, contractById, findingsFor, updateContract, versionById } from "@/lib/domain/contracts";
 import { getDb, transaction } from "@/lib/db/client";
 import { HttpError, nonempty, readJson, respond, type RouteContext } from "@/lib/http";
 import { audit, now } from "@/lib/db/store";
@@ -32,7 +32,7 @@ function handlePOST(request: Request, context: RouteContext): Promise<Response> 
       }
       const checkpoint = getDb().prepare("SELECT confirmed_version_id FROM contracts WHERE id = ?").get(id);
       const version = action === "discard" ? versionById(id, String(checkpoint!.confirmed_version_id)) : current;
-      const updated = { ...contract, submitted: action === "confirm_lock", hasUnconfirmedEdits: false,
+      const updated = { ...contractAtVersion(contract, version), submitted: action === "confirm_lock", hasUnconfirmedEdits: false,
         currentVersionId: version.id, currentVersionLabel: version.versionLabel, updatedAt: now() };
       updateContract(updated, version.id);
       const events = { confirm_lock: "finalize_locked", save_draft: "draft_saved", discard: "edits_discarded" };

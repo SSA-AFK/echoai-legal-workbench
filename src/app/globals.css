@@ -253,17 +253,13 @@ textarea {
 
 /* ---------- 弹层 / 悬浮条 / 光标 / Toast 动效 ---------- */
 @keyframes popIn {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 0.7; }
+  to { opacity: 1; }
 }
-.animate-pop {
-  animation: popIn var(--dur) var(--ease);
+@media (prefers-reduced-motion: no-preference) {
+  .animate-pop {
+    animation: popIn 90ms ease-out;
+  }
 }
 
 @keyframes floatIn {
@@ -367,34 +363,16 @@ textarea {
 .echo-canvas-shell {
   flex: none;
   overflow: hidden;
-  border-left: 0 solid var(--border);
+  border-left: 1px solid var(--border);
   box-shadow: -8px 0 28px rgba(15, 23, 42, 0.06);
-  transition: width 340ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease, border-left-width 220ms ease;
-  will-change: width, opacity;
-}
-.echo-canvas-shell.is-open {
-  border-left-width: 1px;
 }
 .echo-canvas-shell.is-expanded {
   flex: 1;
   box-shadow: none;
 }
-.echo-canvas-shell.is-resizing {
-  transition: none !important;
-}
 .echo-canvas-inner {
   width: 100%;
   height: 100%;
-  transform: translateX(28px);
-  opacity: 0;
-  transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1), opacity 240ms ease;
-}
-.echo-canvas-shell.is-open .echo-canvas-inner {
-  transform: translateX(0);
-  opacity: 1;
-}
-.echo-canvas-shell.is-resizing .echo-canvas-inner {
-  transition: none !important;
 }
 
 /* ---------- 审计记录滑出抽屉（对齐 ToB.html .cr-log-panel） ---------- */
@@ -495,7 +473,7 @@ textarea {
 
 /* ---------- Word A4 纸张与标尺（对齐 ToB.html） ---------- */
 .docx-paper-bg {
-  background: #e5e8ed;
+  background: #fff;
 }
 
 .docx-ruler-inner span {
@@ -512,16 +490,16 @@ textarea {
   background: #b0b7c3;
 }
 
+.docx-page + .docx-page {
+  border-top: 1px solid #cfd5de;
+}
+
 .docx-page {
-  width: 650px;
   flex-shrink: 0;
   min-height: 860px;
   padding: 42px 56px 38px;
   background: #ffffff;
-  border: 1px solid #cfd5de;
-  border-radius: 1px;
   color: #111111;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1), 0 6px 20px rgba(15, 23, 42, 0.06);
   font-family: var(--docx-font-body);
   font-size: var(--docx-font-size);
   line-height: 1.92;
@@ -735,7 +713,7 @@ textarea {
   .echo-side:has(~ .echo-canvas-shell) {
     display: none;
   }
-  .echo-canvas-shell.is-open {
+  .echo-canvas-shell {
     position: fixed;
     inset: 0;
     z-index: 40;

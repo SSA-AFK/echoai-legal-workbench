@@ -2,7 +2,7 @@ import { protect } from "@/lib/auth/guard";
 import { z } from "zod";
 import { LLMClient } from "@/lib/ai/llm";
 import { analyzeContract } from "@/lib/domain/analysis";
-import { contractById, versionById } from "@/lib/domain/contracts";
+import { contractAtVersion, contractById, versionById } from "@/lib/domain/contracts";
 import { nonempty, readJson, respond, type RouteContext } from "@/lib/http";
 
 const input = z.object({ versionId: nonempty, semantic: z.boolean().default(false) });
@@ -11,8 +11,9 @@ function handlePOST(request: Request, context: RouteContext) {
   return respond(async () => {
     const { id } = await context.params;
     const { versionId, semantic } = await readJson(request, input);
-    const contract = contractById(id);
+    let contract = contractById(id);
     const version = versionById(id, versionId);
+    contract = contractAtVersion(contract, version);
     const result = analyzeContract(contract, version);
     const client = new LLMClient();
     const enhanced = semantic && client.engineMode === "live_llm";

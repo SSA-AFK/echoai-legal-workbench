@@ -72,6 +72,186 @@ try {
   assert.ok((await guest.request.get(new URL(tabIcon, url).href)).ok());
   assert.equal(await guest.locator('link[href*="fonts.googleapis.com"]').count(), 0);
   await guest.getByRole("button", { name: "体验 EchoAI" }).click();
+  await guest.getByRole("button", { name: "SaaS 协议审查", exact: true }).click();
+  const word = guest.getByTestId("word-surface");
+  await guest.getByText("整篇编辑 · Ctrl+S 保存", { exact: true }).waitFor();
+  const reviewChat = guest.getByPlaceholder(/向 EchoAI 下达修订指令/);
+  await reviewChat.fill("请帮我按 Playbook 红线审查这份合同");
+  await reviewChat.press("Enter");
+  const reviewPanel = guest.getByRole("region", { name: "Word 文档" });
+  const reviewButton = name => reviewPanel.getByRole("button", { name, exact: true });
+  await guest.getByLabel("选择审查条款").waitFor();
+  const jurisdiction = await guest.getByLabel("选择审查条款").locator("option").filter({ hasText: "争议解决" }).first().getAttribute("value");
+  await guest.getByLabel("选择审查条款").selectOption(jurisdiction);
+  await word.locator(".track-delete-dec").first().waitFor();
+  await word.locator(".track-insert-dec").first().waitFor();
+  const pendingDownload = guest.waitForEvent("download");
+  await reviewButton("导出修订稿").click();
+  const { readFile: readDocx } = await import("node:fs/promises");
+  const { default: JSZip } = await import("jszip");
+  const reviewXml = async event => {
+    const bytes = await readDocx(await (await event).path());
+    return (await JSZip.loadAsync(bytes)).file("word/document.xml").async("string");
+  };
+  const pendingXml = await reviewXml(pendingDownload);
+  assert.match(pendingXml, /<w:del [^>]*w:author="EchoAI"[^>]*>.*?<w:delText[^>]*>乙</s);
+  assert.match(pendingXml, /<w:ins [^>]*w:author="EchoAI"[^>]*>.*?<w:t[^>]*>甲</s);
+  await reviewButton("拒绝").click();
+  await guest.getByLabel("拒绝高风险修订的理由").waitFor();
+  const rejectedDownload = guest.waitForEvent("download");
+  await guest.getByRole("button", { name: "导出", exact: true }).click();
+  await guest.getByRole("menuitem", { name: /导出修订稿/ }).click();
+  const rejectedXml = await reviewXml(rejectedDownload);
+  assert.doesNotMatch(rejectedXml, /<w:(ins|del) /);
+  assert.match(rejectedXml, /向乙方住所地/);
+  assert.ok(await reviewButton("确认拒绝").isDisabled());
+  await reviewButton("撤销上一步").click();
+  await reviewButton("接受").click();
+  await reviewButton("保存修订").click();
+  await guest.getByText("已接受修订并保存新版本", { exact: true }).waitFor();
+  await guest.reload();
+  await guest.getByText("整篇编辑 · Ctrl+S 保存", { exact: true }).waitFor();
+  // SuperDoc virtualizes later pages until the viewport approaches them.
+  await word.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await guest.waitForFunction(() => document.querySelector('[data-testid="word-surface"]')?.innerText
+    .replace(/\s/g, "").includes("向甲方住所地有管辖权"));
+  await word.evaluate(el => { el.scrollTop = 0; });
+  console.log("PASS 审查自动打开 Word、原文增删标记、高风险理由、撤销及采纳后重开");
+  await word.getByText("星辰智联科技有限公司", { exact: true }).first().click();
+  await guest.keyboard.press("End");
+  await guest.keyboard.type("WordCheck");
+  const download = guest.waitForEvent("download");
+  await guest.getByRole("button", { name: "下载当前文档" }).click();
+  const { default: mammoth } = await import("mammoth");
+  assert.match((await mammoth.extractRawText({ path: await (await download).path() })).value, /WordCheck/);
+  const wordSaved = guest.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/document?"));
+  await guest.keyboard.press("Control+s");
+  assert.equal((await wordSaved).status(), 200);
+  await guest.getByText("Word 文档已保存", { exact: true }).waitFor();
+  await guest.reload();
+  await word.getByText(/WordCheck/).first().waitFor();
+  console.log("PASS SuperDoc 整篇编辑、表格输入、DOCX 下载、保存及重开");
+  await guest.getByRole("tab", { name: "条款编辑" }).click();
+  const party = guest.getByRole("textbox", { name: "甲方名称" }).first();
+  const heading = guest.locator("h4 [contenteditable]").first();
+  const title = guest.getByRole("textbox", { name: "合同标题", exact: true });
+  await title.waitFor();
+  const before = await (await guest.request.get(url + "/api/contracts/cr1")).json();
+  await party.fill("示例甲方");
+  await guest.reload();
+  await guest.getByText("已恢复本标签页草稿", { exact: true }).waitFor();
+  assert.equal(await party.innerText(), "示例甲方");
+  await party.press("Control+s");
+  await guest.getByText("待复审 · 重新审查", { exact: true }).waitFor();
+  await guest.getByRole("tab", { name: "条款编辑" }).click();
+  await title.fill("示例合同标题");
+  await heading.fill("修改条款标题");
+  const saved = guest.waitForResponse("**/revise");
+  await guest.getByRole("button", { name: "保存新版本" }).click();
+  assert.equal((await saved).status(), 200);
+  await guest.reload();
+  await guest.getByRole("tab", { name: "条款编辑" }).click();
+  assert.equal(await title.innerText(), "示例合同标题");
+  assert.equal(await party.innerText(), "示例甲方");
+  assert.equal(await heading.innerText(), "修改条款标题");
+  const old = await (await guest.request.get(url + "/api/contracts/cr1?versionId=" + before.version.id)).json();
+  assert.equal(old.contract.title, before.contract.title);
+  assert.deepEqual(old.contract.meta, before.contract.meta);
+  console.log("PASS 合同标题、甲方表格、条款标题、草稿与历史快照");
+  const { Document, Packer, Paragraph } = await import("docx");
+  const lines = ["第一条 可用性", "尽力而为", "不另行承担", "第一条 可用性", "尽力而为", "不另行承担"];
+  const buffer = await Packer.toBuffer(new Document({ sections: [{ children: lines.map(line => new Paragraph(line)) }] }));
+  const upload = await guest.request.post(url + "/api/contracts", { multipart: {
+    file: { name: "重复条款.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer },
+    category: "saas", stance: "甲方",
+  } });
+  assert.equal(upload.status(), 201);
+  const { contract: repeated } = await upload.json();
+  const endpoint = url + "/api/contracts/" + repeated.id;
+  const reviewed = await guest.request.post(endpoint + "/review", { data: {} });
+  assert.equal(reviewed.status(), 200);
+  const findings = (await reviewed.json()).findings.filter(f => f.ruleId === "SAAS-SLA");
+  assert.equal(findings.length, 2);
+  await guest.goto(url + "/?view=home&contract=" + repeated.id);
+  await reviewPanel.getByRole("button", { name: /AI 修订/ }).click();
+  await guest.getByLabel("选择审查条款").selectOption(findings[1].id);
+  assert.match(await guest.getByLabel("选择审查条款").locator("option:checked").innerText(), /第 2 处/);
+  await word.locator(".track-delete-dec").filter({ hasText: "¶" }).first().waitFor();
+  await reviewButton("拒绝").click();
+  await reviewButton("确认拒绝").waitFor();
+  await reviewButton("撤销上一步").click();
+  await reviewButton("接受").click();
+  await reviewButton("保存修订").click();
+  await guest.getByText("已接受修订并保存新版本", { exact: true }).waitFor();
+  await guest.reload();
+  await guest.getByText("整篇编辑 · Ctrl+S 保存", { exact: true }).waitFor();
+  const updated = (await word.innerText()).replace(/\s/g, "");
+  assert.match(updated, /第一条可用性尽力而为不另行承担第一条可用性乙方承诺月度可用性/);
+  assert.doesNotMatch(updated, /¶/);
+  await reviewPanel.getByRole("button", { name: /AI 修订/ }).click();
+  await reviewButton("拒绝").click();
+  await reviewButton("确认拒绝").click();
+  await guest.getByText("已拒绝修订，保留原文", { exact: true }).waitFor();
+  const finalDoc = await guest.request.get(endpoint + "/document");
+  assert.equal((await mammoth.extractRawText({ buffer: await finalDoc.body() })).value.trim(),
+    [...lines.slice(0, 4), findings[1].suggestion].join("\n\n"));
+  console.log("PASS 重复条款按位置审阅、跨段落接受与拒绝、重开并核对 DOCX");
+  const { Table, TableRow, TableCell, PageOrientation } = await import("docx");
+  const structured = await Packer.toBuffer(new Document({ sections: [
+    { children: [new Paragraph("第一条 可用性"), new Table({ rows: [
+      new TableRow({ children: ["尽力而为", "不另行承担"].map(t => new TableCell({ children: [new Paragraph(t)] })) }),
+    ] }), new Paragraph("免责")] },
+    { properties: { page: { size: { orientation: PageOrientation.LANDSCAPE } } }, children: [new Paragraph("无保障")] },
+  ] }));
+  const structuredUpload = await guest.request.post(url + "/api/contracts", { multipart: {
+    file: { name: "跨表跨节.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: structured },
+    category: "saas", stance: "甲方",
+  } });
+  assert.equal(structuredUpload.status(), 201);
+  const layoutId = (await structuredUpload.json()).contract.id;
+  const layoutUrl = url + "/api/contracts/" + layoutId;
+  const layoutReview = await guest.request.post(layoutUrl + "/review", { data: {} });
+  const sla = (await layoutReview.json()).findings.find(f => f.ruleId === "SAAS-SLA");
+  assert.ok(sla);
+  await guest.goto(url + "/?view=home&contract=" + layoutId);
+  await reviewPanel.getByRole("button", { name: /AI 修订/ }).click();
+  await guest.getByLabel("选择审查条款").selectOption(sla.id);
+  await reviewPanel.getByText(/保留表格和分节布局/).waitFor();
+  for (const [index, decision] of ["接受", "拒绝", "接受", "拒绝"].entries()) {
+    await reviewPanel.getByText((index + 1) + " / 4", { exact: true }).waitFor();
+    await word.locator(".track-delete-dec").first().waitFor();
+    if (index === 2) {
+      const mixedDownload = guest.waitForEvent("download");
+      await reviewButton("导出修订稿").click();
+      const xml = await reviewXml(mixedDownload);
+      assert.equal(xml.match(/<w:del /g)?.length, 2);
+      assert.doesNotMatch(xml, /<w:ins |尽力而为|¶/);
+      assert.match(xml, /不另行承担/);
+      assert.match(xml, /<w:delText[^>]*>免责</);
+      assert.match(xml, /<w:delText[^>]*>无保障</);
+      assert.equal(xml.match(/<w:sectPr>/g)?.length, 2);
+      assert.ok((await (await guest.request.get(layoutUrl + "/document")).body()).equals(structured));
+    }
+    await reviewButton(decision).click();
+  }
+  await reviewButton("保存修订").click();
+  await guest.getByText("已保存部分修改，请重新审查", { exact: true }).waitFor();
+  await guest.reload();
+  await guest.getByText("整篇编辑 · Ctrl+S 保存", { exact: true }).waitFor();
+  const layoutText = (await word.innerText()).replace(/\s/g, "");
+  assert.match(layoutText, /乙方承诺月度可用性/);
+  assert.match(layoutText, /不另行承担/);
+  assert.doesNotMatch(layoutText, /免责|尽力而为/);
+  const layoutFile = await (await guest.request.get(layoutUrl + "/document")).body();
+  const layoutDownload = guest.waitForEvent("download");
+  await reviewButton("下载当前文档").click();
+  const { readFile } = await import("node:fs/promises");
+  assert.ok((await readFile(await (await layoutDownload).path())).equals(layoutFile));
+  const raw = (await mammoth.extractRawText({ buffer: layoutFile })).value.trim();
+  assert.equal(raw, ["第一条 可用性", sla.suggestion, "不另行承担", "", "无保障"].join("\n\n"));
+  assert.equal((await (await guest.request.get(layoutUrl)).json()).version.clauses[0].body,
+    raw.slice("第一条 可用性\n\n".length));
+  console.log("PASS 跨单元格、表格和分节符逐处接受与拒绝，重开和下载正文一致");
   await guest.getByRole("button", { name: /体验用户.*打开账户与设置/ }).click();
   assert.equal(await guest.title(), tabTitle);
   assert.equal(await guest.locator('link[rel="icon"]').getAttribute("href"), tabIcon);
@@ -81,7 +261,7 @@ try {
   await guest.close();
   console.log("PASS 体验登录及退出");
   await button("跨境数据合规").click();
-  await text("编辑").click();
+  await page.getByRole("tab", { name: "条款编辑" }).click();
   const editor = page.locator(".tiptap").first();
   await editor.click();
   await page.keyboard.press("Control+End");
@@ -104,7 +284,10 @@ try {
   await text("待复审 · 重新审查").waitFor();
   await page.reload();
   await text("待复审 · 重新审查").waitFor();
-  assert.equal(await editor.count(), 0);
+  await page.getByRole("tab", { name: "条款编辑" }).click();
+  await editor.waitFor();
+  assert.ok(await editor.isEditable());
+  assert.match(await editor.innerText(), /测试$/);
   await text("结束修订并确认").click();
   assert.ok(await button("确认应用并锁定定稿").isDisabled());
   await button("先执行审查").click();
@@ -115,11 +298,14 @@ try {
   console.log("PASS 编辑、工具栏、草稿恢复、失败重试、复审门禁、风险导航");
   const split = page.locator(".cv-resizer");
   const rect = await split.boundingBox();
+  assert.equal(await page.getByTestId("canvas-zoom-value").innerText(), "100%");
+  assert.equal((await page.locator(".echo-canvas-shell").boundingBox()).width, page.viewportSize().width / 2);
   await page.mouse.move(rect.x + 4, 400);
   await page.mouse.down();
-  await page.mouse.move(rect.x - 110, 400, { steps: 8 });
+  await page.mouse.move(rect.x + 110, 400, { steps: 8 });
   await page.mouse.up();
-  assert.ok((await split.boundingBox()).x < rect.x - 60);
+  assert.ok((await split.boundingBox()).x > rect.x + 60);
+  await split.dblclick();
   await button("竞业限制补偿").click();
   await text("竞业补偿怎么约定？").waitFor();
   await page.goBack();
@@ -184,13 +370,18 @@ try {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 1, `视口 ${vp.width}x${vp.height} 出现整页横向溢出: ${overflow}px`);
   }
+  await page.getByRole("tab", { name: "修订对比" }).click();
   const zoomReadout = page.getByTestId("canvas-zoom-value");
   const fitBtn = page.getByRole("button", { name: "适应宽度", exact: true });
   const minusBtn = page.getByRole("button", { name: "缩小", exact: true });
   const plusBtn = page.getByRole("button", { name: "放大", exact: true });
   // Narrow split (<70% fit zoom): first minus moves downward, first plus moves upward
   await page.setViewportSize({ width: 860, height: 768 });
-  await page.waitForTimeout(120);
+  await page.waitForFunction(() => document.querySelector(".echo-canvas-shell").getBoundingClientRect().width === innerWidth / 2);
+  await page.waitForFunction(() => {
+    const width = document.querySelector('[data-testid="canvas-paper-scroll"]').clientWidth;
+    return document.querySelector('[data-testid="canvas-zoom-value"]').textContent === Math.min(100, Math.floor(width / 650 * 100)) + "%";
+  });
   assert.equal(await fitBtn.getAttribute("aria-pressed"), "true");
   const narrowFit = parseInt((await zoomReadout.innerText()).replace("%", ""), 10);
   assert.ok(narrowFit > 0 && narrowFit < 70, `窄栏适应宽度应 < 70%，实际 ${narrowFit}%`);
@@ -261,16 +452,16 @@ try {
   const olderVal = await versionSelect.locator("option").nth(1).getAttribute("value");
   await versionSelect.selectOption(olderVal);
   await page.getByText(/正在查看历史快照/).waitFor();
-  assert.ok(await page.getByRole("tab", { name: "编辑" }).isDisabled(), "历史版本应禁止进入编辑");
+  assert.ok(await page.getByRole("tab", { name: "条款编辑" }).isDisabled(), "历史版本应禁止进入编辑");
   assert.ok(await page.getByRole("button", { name: "结束修订并确认" }).isDisabled(), "历史版本应禁止定稿");
   await page.getByRole("button", { name: "返回当前修订稿" }).click();
-  await page.getByRole("tab", { name: "编辑" }).waitFor();
+  await page.getByRole("tab", { name: "条款编辑" }).waitFor();
   // Real backend 409 conflict + close-gate cancel preservation + browser back guard + force_overwrite latest draft
   const activeContractId = new URL(page.url()).searchParams.get("contract");
   assert.ok(activeContractId, "URL 应包含当前活动合同 ID");
   const preConflictDetail = await (await page.request.get(url + "/api/contracts/" + activeContractId)).json();
   const targetClause = preConflictDetail.version.clauses[0];
-  await page.getByRole("tab", { name: "编辑" }).click();
+  await page.getByRole("tab", { name: "条款编辑" }).click();
   const editBox = page.locator(".tiptap").first();
   await editBox.click();
   await page.keyboard.press("Control+End");
@@ -329,7 +520,7 @@ try {
   const postConflictDetail = await (await page.request.get(url + "/api/contracts/" + activeContractId)).json();
   assert.match(postConflictDetail.version.clauses[0].body, /冲突初稿二次修改$/, "强制应用必须提交冲突后的最新草稿");
   // R2-H-01 & R3-H-01: save_draft fails closed when storage quota fails, and preserves draft on normal save_draft
-  await page.getByRole("tab", { name: "编辑" }).click();
+  await page.getByRole("tab", { name: "条款编辑" }).click();
   const editAfterSave = page.locator(".tiptap").first();
   await page.evaluate(() => {
     window.__origSetItem = Storage.prototype.setItem;
@@ -384,9 +575,10 @@ try {
   await viewerPage.getByRole("button", { name: /测试成员.*打开账户与设置/ }).waitFor();
   await viewerPage.goto(url + "/?view=home&contract=" + activeContractId);
   await viewerPage.getByText("只读权限 · 仅浏览与导出").waitFor();
-  assert.ok(await viewerPage.getByRole("tab", { name: "编辑" }).isDisabled(), "viewer 协作者应禁止编辑");
+  assert.ok(await viewerPage.getByRole("tab", { name: "条款编辑" }).isDisabled(), "viewer 协作者应禁止编辑");
   assert.ok(await viewerPage.getByRole("button", { name: "结束修订并确认" }).isDisabled(), "viewer 协作者应禁止定稿");
   assert.ok(await viewerPage.getByRole("button", { name: "导出" }).isEnabled(), "viewer 协作者应允许导出");
+  assert.equal(await viewerPage.locator(".docx-page [contenteditable]").count(), 0);
   await viewerPage.close();
   console.log("PASS 工作区 A1–A4 窄栏缩放、真实几何边缘、真实409与最新草稿强写、防丢稿保护及 viewer 只读");
   await page.setViewportSize({ width: 390, height: 844 });
